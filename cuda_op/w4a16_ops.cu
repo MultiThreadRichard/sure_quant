@@ -15,6 +15,7 @@
 
 #include <torch/extension.h>
 #include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDAException.h>   // C10_CUDA_KERNEL_LAUNCH_CHECK
 #include <cuda_fp16.h>
 #include <mma.h>
 #include <cstdint>
@@ -661,6 +662,7 @@ torch::Tensor w4a16_gemm(torch::Tensor A, torch::Tensor B_packed, torch::Tensor 
         scale.data_ptr<float>(),
         reinterpret_cast<__half*>(C.data_ptr<at::Half>()),
         M, N, K);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return C;
 }
 
@@ -687,6 +689,7 @@ torch::Tensor w4a16_gemv(torch::Tensor x, torch::Tensor B_packed, torch::Tensor 
         scale.data_ptr<float>(),
         y_f32.data_ptr<float>(),
         N, K);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return y_f32;
 }
 
@@ -717,6 +720,7 @@ torch::Tensor inverse_rotate(torch::Tensor z, torch::Tensor signs,
         signs.data_ptr<float>(),
         theta_cos.data_ptr<float>(),
         theta_sin.data_ptr<float>());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return y;
 }
 
@@ -757,6 +761,7 @@ torch::Tensor w4a16_gemm_v2(torch::Tensor A, torch::Tensor B_packed, torch::Tens
         scale.data_ptr<float>(),
         reinterpret_cast<__half*>(C.data_ptr<at::Half>()),
         M, N, K);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return C;
 }
 
@@ -796,6 +801,7 @@ torch::Tensor w4a16_gemm_v3(torch::Tensor A, torch::Tensor B_packed, torch::Tens
         scale.data_ptr<float>(),
         reinterpret_cast<__half*>(C.data_ptr<at::Half>()),
         M, N, K);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return C;
 }
 

@@ -280,12 +280,12 @@ def compare_with_full_model(out_list):
 # ---------------------------------------------------------------------------
 def main() -> None:
     # sure_w4a16
-    # out_list = run_saved_model_int4()
-    # compare_with_full_model(out_list)
+    out_list = run_saved_model_int4()
+    compare_with_full_model(out_list)
 
     # sure_w4a16kv4
-    out_list = run_saved_model_kv()
-    compare_with_full_model(out_list)
+    # out_list = run_saved_model_kv()
+    # compare_with_full_model(out_list)
 
 
 

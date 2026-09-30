@@ -243,7 +243,7 @@ Decode 阶段是**纯带宽受限**（算术强度 1~3.76 FLOP/B，远低于 RTX
 3. **GEMV 只支持 M==1**，batch 化 decode（M>1 但 <8）仍走 GEMM 路径，没有专门的中间档 kernel。
 4. **v2/v3 属于实验代码**，建议主路径继续用 v1，二者保留是为了留证 Stage 3 的结论与数据。
 5. **inverse_rotate 的 N 必须是 128 的倍数**，且 `theta` 必须按 448 = 7×64 的完整蝶形拓扑排列。
-6. 编译期锁定 `TORCH_CUDA_ARCH_LIST=8.9`，在非 Ada 卡上需要重编。
+6. 编译目标由 `TORCH_CUDA_ARCH_LIST` 决定，当前为 `8.9;12.0+PTX`（同时覆盖 RTX 4090 的 SM89 与 RTX 6000D 的 SM120）。新增其它架构的卡时需要改这个变量并**清掉 `build/` 缓存重编**，否则会以 `no kernel image is available for execution on the device` 失败（该报错会被延迟到下一个 torch 算子上才抛出，见下）。
 
 ---
 
@@ -286,7 +286,7 @@ python cuda_op/bench_gemm.py
 | 参数 | 实测值 | 在设计中的具体用途 |
 |---|---|---|
 | GPU 型号 | NVIDIA GeForce RTX 4090 | — |
-| Compute Capability | **8.9**（SM89 / Ada Lovelace） | 编译目标 `TORCH_CUDA_ARCH_LIST=8.9`（`w4a16_ops.py`）；决定可用指令集：有 `cp.async`，**无 TMA / 无 wgmma** |
+| Compute Capability | **8.9**（SM89 / Ada Lovelace）；另有 RTX 6000D **12.0**（SM120 / Blackwell） | 编译目标 `TORCH_CUDA_ARCH_LIST=8.9;12.0+PTX`（`w4a16_ops.py`）；决定可用指令集：有 `cp.async`，**无 TMA / 无 wgmma**。本表性能数据均在 RTX 4090 上测得 |
 | SM 数量 | **128** | 判断 grid 是否铺得满、以及小 M 时处在一波还是多波。实测 M ≥ 512 时 grid 已铺满全部 128 个 SM，耗时仍与 M=8 持平 → 说明瓶颈不是 SM 数量而是**单 block 的串行 K 循环延迟**（见 §5.2） |
 | Warp size | 32 | 线程组织：8 warps = 256 线程，按 4(沿M) × 2(沿N) 划分 |
 | 每 SM 最大线程数 | **1536** | `__launch_bounds__(256, 2)` 的合法性上界（2×256 = 512 ≪ 1536，不构成约束） |

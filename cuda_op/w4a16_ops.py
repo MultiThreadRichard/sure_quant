@@ -14,8 +14,13 @@ _HERE = Path(__file__).resolve().parent
 _SRC = _HERE / "w4a16_ops.cu"
 _BUILD_DIR = _HERE / "build"
 
-# Only target the installed GPU (RTX 4090 == sm_89) to keep builds fast.
-os.environ.setdefault("TORCH_CUDA_ARCH_LIST", "8.9")
+# This box has both an RTX 4090 (sm_89 / Ada) and an RTX 6000D
+# (sm_120 / Blackwell), so build SASS for both.  The trailing "+PTX" on 12.0
+# also embeds compute_120 PTX, which the driver can JIT onto other 12.x parts;
+# without it a mismatched device fails with
+# "no kernel image is available for execution on the device".
+# Override with TORCH_CUDA_ARCH_LIST in the environment to build for other GPUs.
+os.environ.setdefault("TORCH_CUDA_ARCH_LIST", "8.9;12.0+PTX")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", str(_BUILD_DIR))
 
 _ext = cpp_extension.load(
