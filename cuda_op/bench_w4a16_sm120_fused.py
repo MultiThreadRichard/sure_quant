@@ -22,8 +22,11 @@ from pathlib import Path
 import torch
 
 _HERE = Path(__file__).resolve().parent
-if str(_HERE) not in sys.path:
-    sys.path.insert(0, str(_HERE))
+# Per-version sources live in cuda_op/<version>/; this driver stays at the top
+# level because it compares two versions.  See dev-op-version.md.
+for _p in (str(_HERE), str(_HERE / "sm120"), str(_HERE / "fused")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 assert torch.cuda.device_count() >= 1, "no CUDA device visible"
 _name = torch.cuda.get_device_name(0)

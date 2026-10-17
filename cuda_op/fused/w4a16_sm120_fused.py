@@ -18,11 +18,16 @@ _BUILD_DIR = _HERE / "build_sm120_fused"
 os.environ.setdefault("TORCH_CUDA_ARCH_LIST", "12.0+PTX")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", str(_BUILD_DIR))
 
+# Pinned for the same reason as base/w4a16_ops.py: the setdefault above is
+# import-order dependent, so the path must be explicit.  See cuda_op/dev-op-version.md.
+(_BUILD_DIR / "w4a16_sm120_fused").mkdir(parents=True, exist_ok=True)
+
 _ext = cpp_extension.load(
     name="w4a16_sm120_fused",
     sources=[str(_SRC)],
     extra_cuda_cflags=["-O3"],
     extra_cflags=["-O3"],
+    build_directory=str(_BUILD_DIR / "w4a16_sm120_fused"),
     verbose=False,
 )
 

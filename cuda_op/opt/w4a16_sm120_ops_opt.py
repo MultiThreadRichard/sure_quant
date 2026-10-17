@@ -1,7 +1,7 @@
 """Loader for the SM120-specific SureQuant W4A16 CUDA ops.
 
 Builds (once, cached) and imports the extension produced from
-``w4a16_sm120_ops.cu``, the RTX 6000D (sm_120) re-implementation of the W4A16
+``w4a16_sm120_ops_opt.cu``, the RTX 6000D (sm_120) re-implementation of the W4A16
 kernels.  The compute contract is identical to :mod:`w4a16_ops`, so
 :func:`w4a16_gemm_sm120` is a drop-in replacement for ``w4a16_ops.w4a16_gemm``.
 
@@ -16,11 +16,11 @@ from pathlib import Path
 from torch.utils import cpp_extension
 
 _HERE = Path(__file__).resolve().parent
-_SRC = _HERE / "w4a16_sm120_ops.cu"
+_SRC = _HERE / "w4a16_sm120_ops_opt.cu"
 # A separate build cache from w4a16_ops.py's ``build/``: the two extensions must
 # not share a directory, because cpp_extension keys the cache on the extension
 # name and a stale .so from the other module would otherwise be picked up.
-_BUILD_DIR = _HERE / "build_sm120"
+_BUILD_DIR = _HERE / "build_sm120_ops_opt"
 
 # The kernels here are written against the RTX 6000D (sm_120 / compute_120)
 # only -- see the design note for why (the whole point is to exploit this
@@ -37,11 +37,16 @@ _tune = os.environ.get("W4A16_SM120_TUNE")
 if _tune:   # e.g. W4A16_SM120_TUNE=SM120_STAGES=8
     _CUDA_FLAGS += [f"-D{kv}" for kv in _tune.split(",") if kv]
 
+# Pinned for the same reason as base/w4a16_ops.py: the setdefault above is
+# import-order dependent, so the path must be explicit.  See cuda_op/dev-op-version.md.
+(_BUILD_DIR / "w4a16_sm120_ops_opt").mkdir(parents=True, exist_ok=True)
+
 _ext = cpp_extension.load(
-    name="w4a16_sm120_ops",
+    name="w4a16_sm120_ops_opt",
     sources=[str(_SRC)],
     extra_cuda_cflags=_CUDA_FLAGS,
     extra_cflags=["-O3"],
+    build_directory=str(_BUILD_DIR / "w4a16_sm120_ops_opt"),
     verbose=False,
 )
 

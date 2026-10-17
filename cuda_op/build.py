@@ -2,7 +2,14 @@
 """Build (cached) + smoke-test the W4A16 custom CUDA ops."""
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import torch
+
+# Per-version sources live in cuda_op/<version>/; this script stays at the top
+# level and reaches into base/.  See dev-op-version.md.
+sys.path.insert(0, str(Path(__file__).resolve().parent / "base"))
 
 import w4a16_ops
 

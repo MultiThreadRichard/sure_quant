@@ -23,11 +23,21 @@ _BUILD_DIR = _HERE / "build"
 os.environ.setdefault("TORCH_CUDA_ARCH_LIST", "8.9;12.0+PTX")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", str(_BUILD_DIR))
 
+# `build_directory` is passed explicitly rather than left to the
+# TORCH_EXTENSIONS_DIR setdefault above: every loader under cuda_op/ sets that
+# same variable the same way, so whichever one is imported first would otherwise
+# decide where *all* of them build -- which is how a single build dir ended up
+# holding five different extensions.  Pinning it keeps each version's cache in
+# its own directory; see cuda_op/dev-op-version.md.
+# `load()` only creates the dir when it derives it itself, so make it first.
+(_BUILD_DIR / "w4a16_ops").mkdir(parents=True, exist_ok=True)
+
 _ext = cpp_extension.load(
     name="w4a16_ops",
     sources=[str(_SRC)],
     extra_cuda_cflags=["-O3"],
     extra_cflags=["-O3"],
+    build_directory=str(_BUILD_DIR / "w4a16_ops"),
     verbose=False,
 )
 

@@ -1,6 +1,6 @@
 # W4A16 SM120 专用算子设计与实测报告（RTX 6000D / Blackwell）
 
-本文是 [`w4a16_gemm_kernel_design.md`](w4a16_gemm_kernel_design.md)（SM89 / RTX 4090 版本）的
+本文是 [`w4a16_gemm_kernel_design.md`](../base/w4a16_gemm_kernel_design.md)（SM89 / RTX 4090 版本）的
 **SM120 重写版**。目标硬件只有一块：本机 `CUDA_VISIBLE_DEVICES=3` 上的
 **NVIDIA RTX 6000D（compute capability 12.0，sm_120）**。
 
@@ -12,7 +12,7 @@
 |---|---|
 | [`w4a16_sm120_ops.cu`](w4a16_sm120_ops.cu) | SM120 双路径 kernel（张量核 GEMM + 流式小 M 路径） |
 | [`w4a16_sm120_ops.py`](w4a16_sm120_ops.py) | JIT 加载器，独立 `build_sm120/` 编译缓存 |
-| [`test_w4a16_sm120_ops.py`](test_w4a16_sm120_ops.py) | 正确性 / 速度 / 显存三段测试，对齐 `test_w4a16_ops.py` 的方法 |
+| [`test_w4a16_sm120_ops.py`](../test_w4a16_sm120_ops.py) | 正确性 / 速度 / 显存三段测试，对齐 `test_w4a16_ops.py` 的方法 |
 
 ---
 
@@ -618,9 +618,9 @@ W4A16_SM120_TUNE=IROT_WARPS=8,IROT_RPT=8 python cuda_op/test_w4a16_sm120_ops.py
 |---|---|
 | [`w4a16_sm120_ops.cu`](w4a16_sm120_ops.cu) | 双路径 GEMM/GEMV kernel + 逆旋转 epilogue（§4.5）+ host 分派 |
 | [`w4a16_sm120_ops.py`](w4a16_sm120_ops.py) | JIT 加载器；`W4A16_SM120_TUNE` 可覆盖 `IROT_WARPS`/`IROT_RPT` |
-| [`test_w4a16_sm120_ops.py`](test_w4a16_sm120_ops.py) | 三段式测试（含 epilogue 的 drop-in / 冲激 / 端到端） |
-| [`w4a16_ops.cu`](w4a16_ops.cu) / [`w4a16_ops.py`](w4a16_ops.py) | v1 基线（**未改动**），提供 `inverse_rotate` |
-| [`w4a16_gemm_kernel_design.md`](w4a16_gemm_kernel_design.md) | SM89 / RTX 4090 版设计文档 |
+| [`test_w4a16_sm120_ops.py`](../test_w4a16_sm120_ops.py) | 三段式测试（含 epilogue 的 drop-in / 冲激 / 端到端） |
+| [`w4a16_ops.cu`](../base/w4a16_ops.cu) / [`w4a16_ops.py`](../base/w4a16_ops.py) | v1 基线（**未改动**），提供 `inverse_rotate` |
+| [`w4a16_gemm_kernel_design.md`](../base/w4a16_gemm_kernel_design.md) | SM89 / RTX 4090 版设计文档 |
 
 ### 参考硬件（本机 GPU 3 实测）
 
@@ -640,7 +640,7 @@ W4A16_SM120_TUNE=IROT_WARPS=8,IROT_RPT=8 python cuda_op/test_w4a16_sm120_ops.py
 ## 附录 B：误差度量 `rel_err` 的定义与读法
 
 全部正确性判断都用同一个度量，定义在
-[`test_w4a16_sm120_ops.py`](test_w4a16_sm120_ops.py) 第 104 行：
+[`test_w4a16_sm120_ops.py`](../test_w4a16_sm120_ops.py) 第 104 行：
 
 ```python
 def rel_err(out: torch.Tensor, ref: torch.Tensor) -> float:

@@ -32,7 +32,9 @@ import torch
 
 _HERE = Path(__file__).resolve().parent
 REPO_ROOT = _HERE.parent          # <repo>/cuda_op -> <repo>
-for _p in (str(_HERE), str(REPO_ROOT)):
+# Per-version sources live in cuda_op/<version>/; this driver stays at the top
+# level because it compares two versions.  See dev-op-version.md.
+for _p in (str(_HERE), str(REPO_ROOT), str(_HERE / "base"), str(_HERE / "sm120")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
