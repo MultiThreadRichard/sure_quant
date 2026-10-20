@@ -1222,7 +1222,7 @@ template <int WARPS, int RPT>
 __global__ void __launch_bounds__(WARPS * 32)
 inverse_rotate_sm120_kernel(const __half* __restrict__ z, __half* __restrict__ y,
                             int M, int N, const float* __restrict__ signs,
-                            const float* __restrict__ theta) {
+                            const float* __restrict__ theta, const __half* __restrict__ bias) {
     constexpr int NTHREADS = WARPS * 32;
     __shared__ float2 s_ang[448];    // (cos(theta), -sin(theta)) for this 128-block
     __shared__ float s_sign[128];    // hadamard signs, pre-scaled by 1/sqrt(128)
@@ -1268,12 +1268,16 @@ inverse_rotate_sm120_kernel(const __half* __restrict__ z, __half* __restrict__ y
         rotate128_inverse(v, s_ang, lane);
 
 #pragma unroll
-        for (int r = 0; r < 4; ++r)
-            y[row + 32 * r] = __float2half(v[r] * s_sign[lane + 32 * r]);
+        for (int r = 0; r < 4; ++r) {
+            float out = v[r] * s_sign[lane + 32 * r];
+            if (bias != nullptr) out += __half2float(__ldg(&bias[(size_t)b * 128 + lane + 32 * r]));
+            y[row + 32 * r] = __float2half(out);
+        }
     }
 }
 
-torch::Tensor inverse_rotate_sm120(torch::Tensor z, torch::Tensor signs, torch::Tensor theta) {
+torch::Tensor inverse_rotate_sm120(torch::Tensor z, torch::Tensor signs, torch::Tensor theta,
+                                   torch::Tensor bias) {
     TORCH_CHECK(z.is_cuda() && signs.is_cuda() && theta.is_cuda(),
                 "all tensors must be CUDA");
     TORCH_CHECK(z.is_contiguous() && signs.is_contiguous() && theta.is_contiguous(),
@@ -1288,6 +1292,11 @@ torch::Tensor inverse_rotate_sm120(torch::Tensor z, torch::Tensor signs, torch::
     const int nb = N / 128;
     TORCH_CHECK(signs.size(0) == nb && signs.size(1) == 128, "signs must be [N/128, 128]");
     TORCH_CHECK(theta.size(0) == nb && theta.size(1) == 448, "theta must be [N/128, 448]");
+    const bool has_bias = bias.numel() != 0;
+    if (has_bias) {
+        TORCH_CHECK(bias.is_cuda() && bias.is_contiguous() && bias.scalar_type() == at::kHalf &&
+                        bias.numel() == N, "bias must be contiguous fp16 [N] on CUDA, or empty");
+    }
 
     auto y = torch::empty({M, N}, z.options());
     if (M == 0) return y;
@@ -1300,7 +1309,8 @@ torch::Tensor inverse_rotate_sm120(torch::Tensor z, torch::Tensor signs, torch::
     inverse_rotate_sm120_kernel<IROT_WARPS, IROT_RPT><<<grid, IROT_WARPS * 32, 0, stream>>>(
         reinterpret_cast<const __half*>(z.data_ptr<at::Half>()),
         reinterpret_cast<__half*>(y.data_ptr<at::Half>()), M, N,
-        signs.data_ptr<float>(), theta.data_ptr<float>());
+        signs.data_ptr<float>(), theta.data_ptr<float>(),
+        has_bias ? reinterpret_cast<const __half*>(bias.data_ptr<at::Half>()) : nullptr);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return y;
 }
@@ -1314,5 +1324,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
           "SM120 int4 x fp16 GEMV for decode (M <= 4)");
     m.def("inverse_rotate_sm120", &inverse_rotate_sm120,
           "SM120 inverse-rotation epilogue (Givens^-1 then Hadamard^-1), "
-          "warp-per-row register/shuffle butterfly with the trig fused in");
+          "warp-per-row register/shuffle butterfly with the trig fused in; "
+          "optional fused bias (empty tensor = none)");
 }
