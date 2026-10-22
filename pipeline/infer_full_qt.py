@@ -38,7 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--checkpoint", default=str(DEFAULT_CHECKPOINT))
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--images", nargs="+", default=[str(p) for p in DEFAULT_INFERENCE_IMAGES])
-    parser.add_argument("--prompt", default=DEFAULT_INFERENCE_PROMPT)
+    parser.add_argument("--prompt", default="Please describe this image.")
     parser.add_argument("--max-new-tokens", type=int, default=128)
     parser.add_argument("--decode", nargs="+", choices=DECODE_MODES, default=list(DECODE_MODES))
     parser.add_argument(

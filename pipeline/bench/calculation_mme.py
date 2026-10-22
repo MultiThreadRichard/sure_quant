@@ -20,7 +20,9 @@ from llava_quant.llava_wa.config import PATH_PREFIX
 # output_path = '/home/ccwan/stu_Jiangtp/mme/mme_eval_res/metrics'
 # output_path = '/home/ecnu01/workspace/sure_quant/logs/mme_eval_res/metrics'
 # output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_results/llava_w4a16/metrics'
-output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_results/llava_w4a4/metrics'
+# output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_results/llava_w4a4/metrics'
+# output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v1/llava_w4a16_v1/metrics'
+output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v1/llava_w4a4_v1/metrics'
 
 
 os.makedirs(output_path, exist_ok=True)
@@ -29,7 +31,10 @@ out_file_name = 'metric.txt'
 
 # src_partition_dir = '/home/ccwan/stu_Jiangtp/mme/mme_eval_res'
 # src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_results/llava_w4a16'
-src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_results/llava_w4a4'
+# src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_results/llava_w4a4'
+# src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v1/llava_w4a16_v1'
+src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v1/llava_w4a4_v1'
+
 
 
 os.makedirs(src_partition_dir, exist_ok=True)

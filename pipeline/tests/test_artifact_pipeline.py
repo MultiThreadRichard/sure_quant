@@ -135,7 +135,6 @@ def calibrated(request, gpu, tmp_path_factory):
         calibration_batch_size=64,
         dk_sample_size=128,
         quantize_activation=quantize_activation,
-        base_checkpoint=str(DEFAULT_CHECKPOINT),
     )
     artifact, report = run_calibration(model, processor, _synthetic_images(), settings)
 
@@ -182,15 +181,16 @@ def test_report_choices_follow_selection_rule(calibrated):
     if settings.selection == "global":
         assert report["global_trial"] in {t.label for t in trials}
         assert set(report["summary"]["weight_choice_histogram"]) == {report["global_trial"]}
-        if settings.quantize_activation:
-            assert set(report["summary"]["activation_choice_histogram"]) == {report["global_trial"]}
     else:
         for name, entry in layers.items():
             best_weight = trials[select_per_layer(entry["weight_mse"])].label
             assert entry["weight_trial"] == best_weight, name
-            if settings.quantize_activation:
-                best_act = trials[select_per_layer(entry["activation_mse"])].label
-                assert entry["activation_trial"] == best_act, name
+    if settings.quantize_activation:
+        for name, entry in layers.items():
+            assert len(entry["activation_trials"]) == len(entry["activation_mse"]), name
+            assert len(entry["activation_mse"]) >= len(trials), name
+            best_act = entry["activation_trials"][select_per_layer(entry["activation_mse"])]
+            assert entry["activation_trial"] == best_act, name
 
 
 def test_loaded_model_replaces_only_eligible_linears(calibrated):

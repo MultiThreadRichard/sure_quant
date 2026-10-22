@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import torch
@@ -14,11 +14,14 @@ from torch import nn
 from config.default_config import SureQuantConfig
 from train.calibrate_rotations import calibrate_rotation
 
+from .artifact import FORMAT, VERSION
 from .data import collect_linear_inputs, make_prompt, selected_linear_names, split_train_validation
 from .grid import Trial, expand_grid, select_global, select_per_layer
 from .int4 import pack_signed_int4
 from .paths import DEFAULT_PROMPT
 from .rotation import kernel_rotation_params, make_quantizer, weight_int4_codes
+
+ACTIVATION_CLIP_GRID = (0.8, 0.85, 0.9, 0.95, 1.0)
 
 
 @dataclass
@@ -28,7 +31,7 @@ class CalibrationSettings:
     block_size: int = 128
     num_bits: int = 4
     calibration_samples: int = 128
-    max_vectors_per_layer: int = 512
+    max_vectors_per_layer: int = 1024
     validation_fraction: float = 0.2
     seed: int = 42
     selection: str = "per_layer"
@@ -40,11 +43,13 @@ class CalibrationSettings:
     quantize_language: bool = True
     quantize_weight: bool = True
     quantize_activation: bool = True
-    base_checkpoint: str = ""
+    activation_clip_grid: list[float] = field(default_factory=lambda: list(ACTIVATION_CLIP_GRID))
 
     def __post_init__(self) -> None:
         if self.selection not in ("per_layer", "global"):
             raise ValueError(f"selection must be per_layer or global, got {self.selection}")
+        if not self.activation_clip_grid or any(not 0.0 < c <= 1.0 for c in self.activation_clip_grid):
+            raise ValueError("activation_clip_grid must be non-empty with values in (0, 1]")
         if not self.quantize_weight:
             raise NotImplementedError("quantize_weight=False is not supported: the artifact stores int4 weights")
 
@@ -80,9 +85,10 @@ class LayerSearch:
     name: str
     in_features: int
     out_features: int
+    act_trials: list[Trial] = field(default_factory=list)
     act_mse: list[float] = field(default_factory=list)
-    weight_mse: list[float] = field(default_factory=list)
     act_states: list[dict[str, torch.Tensor]] = field(default_factory=list)
+    weight_mse: list[float] = field(default_factory=list)
     weight_states: list[dict[str, torch.Tensor]] = field(default_factory=list)
 
 
@@ -106,6 +112,25 @@ def _reconstruction_mse(quantizer: nn.Module, values: torch.Tensor, batch_size: 
     return total / count
 
 
+def _fit_activation(
+    search: LayerSearch,
+    trial: Trial,
+    act_init: dict[str, torch.Tensor],
+    act_train: torch.Tensor,
+    act_val: torch.Tensor,
+    base: SureQuantConfig,
+    settings: CalibrationSettings,
+) -> None:
+    cfg = trial.apply(base)
+    act_q = make_quantizer(search.in_features, settings.quantizer_spec(trial.clip_ratio))
+    act_q.load_state_dict(act_init)
+    act_q.to(torch.device(settings.device))
+    _quiet_calibrate(act_q, act_train, cfg)
+    search.act_trials.append(trial)
+    search.act_mse.append(_reconstruction_mse(act_q, act_val, cfg.calibration_batch_size))
+    search.act_states.append(_cpu_state(act_q))
+
+
 def search_layer(
     name: str,
     layer_index: int,
@@ -117,8 +142,9 @@ def search_layer(
 ) -> LayerSearch:
     """Calibrate every trial for one layer; act_train/act_val are None when activations are not quantized.
 
-    The weight calibration reseeds before each trial, so its result does not depend on whether
-    the activation search ran first.
+    Activations are fit for every trial at its grid clip, then the best of those trials is re-fit at each
+    activation_clip_grid value. The weight calibration reseeds before each trial, so its result does not
+    depend on whether the activation search ran first.
     """
     device = torch.device(settings.device)
     out_features, in_features = weight.shape
@@ -129,6 +155,7 @@ def search_layer(
     weight_t = weight.detach().float().T.contiguous().to(device)
 
     search = LayerSearch(name=name, in_features=in_features, out_features=out_features)
+    act_init = None
     if settings.quantize_activation:
         torch.manual_seed(settings.seed + 2 * layer_index)
         act_init = make_quantizer(in_features, settings.quantizer_spec(1.0)).state_dict()
@@ -136,17 +163,10 @@ def search_layer(
         act_val = act_val.to(device)
 
     for trial in trials:
+        if act_init is not None:
+            _fit_activation(search, trial, act_init, act_train, act_val, base, settings)
+
         cfg = trial.apply(base)
-
-        if settings.quantize_activation:
-            act_q = make_quantizer(in_features, settings.quantizer_spec(trial.clip_ratio))
-            act_q.load_state_dict(act_init)
-            act_q.to(device)
-            _quiet_calibrate(act_q, act_train, cfg)
-            search.act_mse.append(_reconstruction_mse(act_q, act_val, cfg.calibration_batch_size))
-            search.act_states.append(_cpu_state(act_q))
-            del act_q
-
         weight_q = make_quantizer(out_features, settings.quantizer_spec(trial.clip_ratio))
         weight_q.load_state_dict(weight_init)
         weight_q.to(device)
@@ -155,6 +175,12 @@ def search_layer(
         search.weight_mse.append(_reconstruction_mse(weight_q, weight_t, cfg.calibration_batch_size))
         search.weight_states.append(_cpu_state(weight_q))
         del weight_q
+
+    if act_init is not None:
+        best = search.act_trials[select_per_layer(search.act_mse)]
+        for clip in settings.activation_clip_grid:
+            if clip != best.clip_ratio:
+                _fit_activation(search, replace(best, clip_ratio=clip), act_init, act_train, act_val, base, settings)
     return search
 
 
@@ -238,10 +264,8 @@ def run_calibration(
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    act_table = {name: search.act_mse for name, search in searches.items()}
     weight_table = {name: search.weight_mse for name, search in searches.items()}
-    selection_table = act_table if settings.quantize_activation else weight_table
-    global_index = select_global(selection_table)
+    global_index = select_global(weight_table)
 
     choices: dict[str, tuple[int | None, int]] = {}
     for name in names:
@@ -249,10 +273,7 @@ def run_calibration(
             weight_index = global_index
         else:
             weight_index = select_per_layer(weight_table[name])
-        if settings.quantize_activation:
-            act_index = global_index if settings.selection == "global" else select_per_layer(act_table[name])
-        else:
-            act_index = None
+        act_index = select_per_layer(searches[name].act_mse) if settings.quantize_activation else None
         choices[name] = (act_index, weight_index)
 
     layers: dict[str, dict[str, Any]] = {}
@@ -263,7 +284,7 @@ def run_calibration(
             search,
             model.get_submodule(name).weight,
             settings,
-            None if act_index is None else trials[act_index],
+            None if act_index is None else search.act_trials[act_index],
             None if act_index is None else search.act_states[act_index],
             trials[weight_index],
             search.weight_states[weight_index],
@@ -276,9 +297,8 @@ def run_calibration(
         if key not in quantized_weight_keys
     }
     artifact = {
-        "format": "llava_w4a16",
-        "version": 1,
-        "base_checkpoint": settings.base_checkpoint,
+        "format": FORMAT,
+        "version": VERSION,
         "quant": {
             "mode": settings.mode,
             "quantize_weight": settings.quantize_weight,
@@ -329,15 +349,15 @@ def _build_report(
     }
     if settings.quantize_activation:
         act_selected = [searches[n].act_mse[choices[n][0]] for n in names]
-        act_global = [searches[n].act_mse[global_index] for n in names]
         summary["mean_activation_mse_selected"] = _mean(act_selected)
-        summary["mean_activation_mse_global_trial"] = _mean(act_global)
         summary["activation_choice_histogram"] = dict(
-            Counter(trials[choices[n][0]].label for n in names)
+            Counter(searches[n].act_trials[choices[n][0]].label for n in names)
         )
         for name in names:
-            layer_reports[name]["activation_mse"] = searches[name].act_mse
-            layer_reports[name]["activation_trial"] = trials[choices[name][0]].label
+            search = searches[name]
+            layer_reports[name]["activation_mse"] = search.act_mse
+            layer_reports[name]["activation_trials"] = [t.label for t in search.act_trials]
+            layer_reports[name]["activation_trial"] = search.act_trials[choices[name][0]].label
     return {
         "selection": settings.selection,
         "mode": settings.mode,

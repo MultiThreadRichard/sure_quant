@@ -14,7 +14,7 @@ if str(PIPELINE_ROOT) not in sys.path:
 import torch  # noqa: E402
 
 from component.artifact import save_artifact  # noqa: E402
-from component.calibrate import CalibrationSettings, run_calibration  # noqa: E402
+from component.calibrate import ACTIVATION_CLIP_GRID, CalibrationSettings, run_calibration  # noqa: E402
 from component.data import load_parquet_images  # noqa: E402
 from component.paths import (  # noqa: E402
     DEFAULT_CALIBRATION_PARQUET,
@@ -43,7 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--calib-parquet", default=str(DEFAULT_CALIBRATION_PARQUET))
     parser.add_argument("--image-column", default="image")
     parser.add_argument("--calibration-samples", type=int, default=128)
-    parser.add_argument("--max-vectors-per-layer", type=int, default=512)
+    parser.add_argument("--max-vectors-per-layer", type=int, default=1024)
     parser.add_argument("--validation-fraction", type=float, default=0.2)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--prompt", default="Please describe this image.")
@@ -57,6 +57,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--calibration-steps", type=_int_grid, default=[200])
     parser.add_argument("--calibration-lr", type=_float_grid, default=[0.001, 0.005])
     parser.add_argument("--clip-ratio-grid", type=_float_grid, default=[0.9])
+    parser.add_argument(
+        "--activation-clip-grid",
+        type=_float_grid,
+        default=list(ACTIVATION_CLIP_GRID),
+        help="activation-only clip values; the best grid trial is re-fit at each value",
+    )
     parser.add_argument("--lambda-rec-grid", type=_float_grid, default=[1.0, 2.0])
     parser.add_argument("--lambda-dk-grid", type=_float_grid, default=[0.8, 1.2, 1.5])
     parser.add_argument("--lambda-bal-grid", type=_float_grid, default=[0.0, 0.1])
@@ -109,7 +115,7 @@ def main() -> None:
         quantize_language=args.quantize_language,
         quantize_weight=args.quantize_weight,
         quantize_activation=args.quantize_activation,
-        base_checkpoint=args.checkpoint,
+        activation_clip_grid=args.activation_clip_grid,
     )
     output_dir = args.output_dir or str(RUNS_DIR / f"llava_{settings.mode}")
     print(f"settings.mode: {settings.mode}, output_dir: {output_dir}")
@@ -126,13 +132,10 @@ def main() -> None:
     summary = report["summary"]
     lines = [
         f"Mode: {settings.mode}  layers: {summary['layers']}  selection: {args.selection}  "
-        f"global trial: {report['global_trial']}"
+        f"weight global trial: {report['global_trial']}"
     ]
     if settings.quantize_activation:
-        lines.append(
-            f"mean activation MSE  selected={summary['mean_activation_mse_selected']:.6g}  "
-            f"global={summary['mean_activation_mse_global_trial']:.6g}"
-        )
+        lines.append(f"mean activation MSE  selected={summary['mean_activation_mse_selected']:.6g}")
     lines.append(
         f"mean weight MSE      selected={summary['mean_weight_mse_selected']:.6g}  "
         f"global={summary['mean_weight_mse_global_trial']:.6g}"

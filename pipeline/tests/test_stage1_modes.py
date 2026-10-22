@@ -42,7 +42,6 @@ def both_modes(gpu):
             calibration_batch_size=64,
             dk_sample_size=128,
             quantize_activation=quantize_activation,
-            base_checkpoint=str(DEFAULT_CHECKPOINT),
         )
         outputs[settings.mode] = run_calibration(_tiny_llava(gpu), processor, _synthetic_images(), settings)
     return outputs

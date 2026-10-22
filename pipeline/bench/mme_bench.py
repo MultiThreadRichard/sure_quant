@@ -27,8 +27,8 @@ MME_DATA_FILES = (
     "test-00002-of-00004-594798fd3f5b029c.parquet",
     "test-00003-of-00004-53ae1794f93b1e35.parquet",
 )
-DEFAULT_MODEL_DIR = RUNS_DIR / "llava_w4a16"
-DEFAULT_OUTPUT_DIR = PIPELINE_ROOT / "runs" / "bench" / "mme_results"
+DEFAULT_MODEL_DIR = RUNS_DIR / "llava_w4a16_v1"
+DEFAULT_OUTPUT_DIR = PIPELINE_ROOT / "runs" / "bench" / "mme_v1"
 
 
 def run_mme(

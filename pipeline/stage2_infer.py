@@ -26,7 +26,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model-dir", default=str(RUNS_DIR / "llava_w4a16"))
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--images", nargs="+", default=[str(p) for p in DEFAULT_INFERENCE_IMAGES])
-    parser.add_argument("--prompt", default=DEFAULT_INFERENCE_PROMPT)
+    # parser.add_argument("--prompt", default=DEFAULT_INFERENCE_PROMPT)
+    parser.add_argument("--prompt", default="Please describe this image.")
     parser.add_argument("--max-new-tokens", type=int, default=128)
     parser.add_argument("--output-json")
     return parser

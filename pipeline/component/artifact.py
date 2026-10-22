@@ -9,7 +9,8 @@ from typing import Any
 import torch
 
 REPORT_NAME = "calibration_report.json"
-FORMAT = "llava_w4a16"
+FORMAT = "sure_v1"
+LEGACY_FORMATS = frozenset({"llava_w4a16"})
 VERSION = 1
 
 
@@ -43,6 +44,6 @@ def save_artifact(
 
 def load_artifact(model_dir: str | Path) -> dict[str, Any]:
     artifact = torch.load(_artifact_path(model_dir), map_location="cpu", weights_only=True)
-    if artifact.get("format") != FORMAT or artifact.get("version") != VERSION:
+    if artifact.get("format") not in {FORMAT, *LEGACY_FORMATS} or artifact.get("version") != VERSION:
         raise ValueError(f"Unsupported artifact: format={artifact.get('format')} version={artifact.get('version')}")
     return artifact

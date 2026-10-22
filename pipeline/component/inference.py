@@ -33,6 +33,7 @@ def load_quantized_llava(
     fuse_shared_inputs: bool = True,
     fuse_norms: bool = True,
 ) -> tuple[nn.Module, Any]:
+    from accelerate import init_empty_weights
     from transformers import AutoProcessor, LlavaConfig, LlavaForConditionalGeneration
     from transformers.modeling_utils import no_init_weights
 
@@ -40,37 +41,42 @@ def load_quantized_llava(
     config = LlavaConfig.from_pretrained(model_dir)
     artifact = load_artifact(model_dir)
     layers = artifact["layers"]
+    dense = artifact["dense_state"]
 
-    with no_init_weights(), torch.device(device):
+    with torch.device(device), no_init_weights(), init_empty_weights(include_buffers=False):
         model = LlavaForConditionalGeneration._from_config(config, torch_dtype=dtype)
+
+    def bias_of(name: str) -> torch.Tensor | None:
+        if model.get_submodule(name).bias is None:
+            return None
+        return dense[f"{name}.bias"].to(device)
 
     groups = plan_shared_input_groups(layers) if fuse_shared_inputs else []
     grouped = {name for names in groups for name in names}
     for name, state in layers.items():
         if name in grouped:
             continue
-        original = model.get_submodule(name)
-        bias = original.bias.detach() if original.bias is not None else None
-        _replace_module(model, name, W4A16Linear(state, bias, device=device, dtype=dtype))
+        _replace_module(model, name, W4A16Linear(state, bias_of(name), device=device, dtype=dtype))
 
-    missing, unexpected = model.load_state_dict(artifact["dense_state"], strict=False)
+    for names in groups:
+        group = SharedInputGroup(
+            [layers[name] for name in names],
+            [bias_of(name) for name in names],
+            device=device,
+            dtype=dtype,
+        )
+        for slot, name in enumerate(names):
+            _replace_module(model, name, SharedInputMember(group, slot, layers[name]["out_features"]))
+
+    bias_keys = {f"{name}.bias" for name in layers}
+    to_load = {key: value.to(device) for key, value in dense.items() if key not in bias_keys}
+    missing, unexpected = model.load_state_dict(to_load, strict=False, assign=True)
     if unexpected:
         raise RuntimeError(f"Unexpected keys in dense state: {unexpected[:5]}")
     owned_prefixes = tuple(f"{name}." for name in layers)
     uncovered = [key for key in missing if not key.startswith(owned_prefixes)]
     if uncovered:
         raise RuntimeError(f"Model keys without a stored tensor: {uncovered[:5]}")
-
-    for names in groups:
-        originals = [model.get_submodule(name) for name in names]
-        group = SharedInputGroup(
-            [layers[name] for name in names],
-            [original.bias for original in originals],
-            device=device,
-            dtype=dtype,
-        )
-        for slot, name in enumerate(names):
-            _replace_module(model, name, SharedInputMember(group, slot, layers[name]["out_features"]))
 
     if fuse_norms:
         fuse_rmsnorm(model)
