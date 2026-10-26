@@ -1,4 +1,4 @@
-"""Device-wide GPU memory (nvidia-smi memory.used) for loading and inferring a quantized LLaVA artifact.
+"""Device-wide GPU memory (nvidia-smi memory.used) for loading and inferring LLaVA models (fp16 and quantized).
 
 Each model runs in its own subprocess so the device-wide reading only sees that model.
 Run with CUDA_VISIBLE_DEVICES set to a single GPU index; that index is used for nvidia-smi.
@@ -20,10 +20,14 @@ import pytest
 PIPELINE_ROOT = Path(__file__).resolve().parents[1]
 if str(PIPELINE_ROOT) not in sys.path:
     sys.path.insert(0, str(PIPELINE_ROOT))
-SMOKE_DIR = PIPELINE_ROOT / "runs" / "smoke"
+
+from component.paths import DEFAULT_CHECKPOINT  # noqa: E402
+
+SMOKE_DIR = PIPELINE_ROOT / "runs" / "memory"
 PROMPT = "Please describe this image."
 MAX_NEW_TOKENS = 128
 MODELS = {
+    "fp16": DEFAULT_CHECKPOINT,
     "w4a16_v1": PIPELINE_ROOT / "runs" / "llava_w4a16_v1",
     "w4a4_v1": PIPELINE_ROOT / "runs" / "llava_w4a4_v1",
 }
@@ -72,7 +76,17 @@ class _Sampler:
         self._thread.join()
 
 
-def _worker(model_dir: Path) -> None:
+def load_fp16(checkpoint: str, device: str):
+    import torch
+    from transformers import AutoProcessor, LlavaForConditionalGeneration
+
+    model = LlavaForConditionalGeneration.from_pretrained(
+        checkpoint, torch_dtype=torch.float16, device_map={"": device}
+    ).eval()
+    return model, AutoProcessor.from_pretrained(checkpoint)
+
+
+def _worker(name: str, model_dir: Path) -> None:
     import torch
 
     from component.data import load_image_files
@@ -86,7 +100,10 @@ def _worker(model_dir: Path) -> None:
 
     sampler.phase = "load"
     start = time.time()
-    model, processor = load_quantized_llava(model_dir, device="cuda")
+    if name == "fp16":
+        model, processor = load_fp16(str(model_dir), device="cuda")
+    else:
+        model, processor = load_quantized_llava(model_dir, device="cuda")
     torch.cuda.synchronize()
     load_seconds = time.time() - start
     after_load = _smi_used_mib(index)
@@ -106,10 +123,10 @@ def _worker(model_dir: Path) -> None:
     infer_torch = {
         "allocated_mib": torch.cuda.memory_allocated() / 2**20,
         "reserved_mib": torch.cuda.memory_reserved() / 2**20,
-        "peak_reserved_mib": torch.cuda.max_memory_reserved() / 2**20,
+        "peak_allocated_mib": torch.cuda.max_memory_allocated() / 2**20,
     }
     sampler.stop()
-    mode = model_mode(model)
+    mode = "fp16" if name == "fp16" else model_mode(model)
     del model
     gc.collect()
     torch.cuda.empty_cache()
@@ -139,7 +156,7 @@ def _run_model(name: str, model_dir: Path) -> dict:
     log_path = SMOKE_DIR / f"memory_footprint_{name}.log"
     SMOKE_DIR.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), "--worker", str(model_dir)],
+        [sys.executable, str(Path(__file__).resolve()), "--worker", name, str(model_dir)],
         capture_output=True,
         text=True,
         cwd=PIPELINE_ROOT,
@@ -154,7 +171,10 @@ def _run_model(name: str, model_dir: Path) -> dict:
 
 def _summary_lines(results: dict[str, dict]) -> list[str]:
     lines = []
-    for name, r in results.items():
+    for name in MODELS:
+        if name not in results:
+            continue
+        r = results[name]
         lines.append(
             f"- {name} (mode={r['mode']}, 加载 {r['load_seconds']:.1f}s, 推理 {r['infer_seconds']:.1f}s)"
         )
@@ -167,7 +187,7 @@ def _summary_lines(results: dict[str, dict]) -> list[str]:
         lines.append(
             f"  - PyTorch MiB: 加载 peak_allocated {lt['peak_allocated_mib']:.0f}, "
             f"allocated {lt['allocated_mib']:.0f}, reserved {lt['reserved_mib']:.0f}; "
-            f"推理 allocated {it['allocated_mib']:.0f}, peak_reserved {it['peak_reserved_mib']:.0f}"
+            f"推理 allocated {it['allocated_mib']:.0f}, peak_allocated {it['peak_allocated_mib']:.0f}"
         )
     return lines
 
@@ -195,7 +215,8 @@ def test_memory_footprint(name, memory_results):
     result = _run_model(name, model_dir)
     memory_results[name] = result
 
-    assert result["mode"] == ("w4a4" if name.startswith("w4a4") else "w4a16")
+    expected_mode = "fp16" if name == "fp16" else ("w4a4" if name.startswith("w4a4") else "w4a16")
+    assert result["mode"] == expected_mode
     assert len(result["answers"]) == 2
     assert all(answer.strip() for answer in result["answers"])
     assert result["after_load_mib"] > result["baseline_mib"]
@@ -203,5 +224,5 @@ def test_memory_footprint(name, memory_results):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--worker":
-        _worker(Path(sys.argv[2]))
+    if len(sys.argv) == 4 and sys.argv[1] == "--worker":
+        _worker(sys.argv[2], Path(sys.argv[3]))

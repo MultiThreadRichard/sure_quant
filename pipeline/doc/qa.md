@@ -276,3 +276,45 @@ PyTorch 计数：
 - 测试仅使用两张示例图与 128 token 上限。
 - 只在 GPU 3 上测试。
 - 未对 `fuse_shared_inputs=False` 的显存做单独测量。
+
+---
+
+# 问答：nvidia-smi 与 PyTorch 如何统计显存
+
+## 问题
+
+[tests/test_memory_footprint.py](../tests/test_memory_footprint.py) 同时使用 nvidia-smi 和 PyTorch 报告显存，两者各自统计的是什么？为什么数值不同？
+
+## 回答
+
+### 一句话区别
+
+- **nvidia-smi** 统计整块 GPU 已用的显存，由驱动报告，不区分是哪个进程、哪部分分配。
+- **PyTorch** 只统计本进程里 PyTorch 分配器交给张量使用的显存。
+
+### nvidia-smi（`memory.used`）
+
+- 统计范围是整块 GPU：PyTorch 的缓存、每个进程的 CUDA 上下文（每个进程几百 MB）、cuBLAS/cuDNN 的工作区，以及同一块卡上的其它进程。
+- 代码中 `_smi_used_mib()` 调用一次命令读取该数值。
+- `_Sampler` 在后台线程中循环采样，记录每个阶段（`load`、`infer`）内的最大值。代码设定的间隔是 50 ms，但每次调用 nvidia-smi 约需 40 ms，实际间隔约 90 ms。因此短于采样间隔的峰值可能漏测。
+- 由于统计的是整块 GPU，其它进程会干扰读数。这也是每个模型单独开子进程、并要求设置 `CUDA_VISIBLE_DEVICES` 的原因。
+
+### PyTorch（`torch.cuda.*`）
+
+PyTorch 释放张量后并不立即把显存还给驱动，而是保留在缓存中供后续复用。因此有两组数值：
+
+- `memory_allocated()`：当前存活张量实际占用的字节数。
+- `memory_reserved()`：分配器从 CUDA 申请并持有的字节数，包括缓存中空闲的部分。它总是不小于 `allocated`。
+- `max_memory_allocated()`、`max_memory_reserved()`：进程启动以来的历史最大值。
+
+代码在 `load_torch` 和 `infer_torch` 中记录这些数值。读取前先调用 `torch.cuda.synchronize()`，确保 GPU 上排队的操作已经完成。`torch.cuda.empty_cache()` 会把缓存还给驱动，因此"释放缓存后"的 nvidia-smi 读数会下降。
+
+### 两者的关系
+
+通常满足：nvidia-smi ≥ PyTorch reserved ≥ PyTorch allocated。差值来自 CUDA 上下文、非 PyTorch 分配的显存，以及 PyTorch 持有但未使用的缓存。
+
+类比：nvidia-smi 像整栋楼的电表，统计所有用电。PyTorch 的数值像这一户自己的房间记账：`allocated` 是正在使用的家具，`reserved` 是租下的房间。即使家具已经搬走，房间仍然属于这一户，直到调用 `empty_cache()` 才退还。
+
+## 相关代码
+
+- `pipeline/tests/test_memory_footprint.py`：`_smi_used_mib`、`_Sampler`、`_worker` 中的 `load_torch` / `infer_torch`。

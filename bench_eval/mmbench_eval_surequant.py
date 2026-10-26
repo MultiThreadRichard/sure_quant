@@ -55,17 +55,21 @@ from llava_quant.llava_wa.data import _model_input_device, make_prompt  # noqa: 
 from llava_quant.llava_wa.persistence import load_quantized_model  # noqa: E402
 
 ALL_OPTIONS = ("A", "B", "C", "D")
-DEFAULT_MODEL_PATH = (
-    "/data1/stu_Jiangtp/sure_quant/model_saved/"
-    "llava_sure_all_w4a16_sharegpt4v_00/best_quantized_model"
-)
+# DEFAULT_MODEL_PATH = (
+#     "/data1/stu_Jiangtp/sure_quant/model_saved/"
+#     "llava_sure_all_w4a16_sharegpt4v_00/best_quantized_model"
+# )
+DEFAULT_MODEL_PATH = "/home/ecnu01/workspace/sure_quant/pipeline/runs/llava_w4a16_v1"
 # Full-precision baseline, i.e. the checkpoint the SureQuant save was quantized
 # from. Kept as a literal rather than imported from ``llava_wa.config.CHECKPOINT``
 # so this eval script does not follow that file's calibration-time edits.
 DEFAULT_FP16_CHECKPOINT = "/data1/stu_Jiangtp/models/llava-1.5-7b-hf"
+# DEFAULT_QUESTION_FILE = (
+#     "/data1/stu_Jiangtp/data/ShareGPT4V/playground/data/eval/mmbench/"
+#     "mmbench_dev_20230712.tsv"
+# )
 DEFAULT_QUESTION_FILE = (
-    "/data1/stu_Jiangtp/data/ShareGPT4V/playground/data/eval/mmbench/"
-    "mmbench_dev_20230712.tsv"
+    "/home/ecnu01/workspace/data/ShareGPT4V/playground/data/eval/mmbench/mmbench_dev_20230712.tsv"
 )
 SINGLE_PRED_SUFFIX = "Answer with the option's letter from the given choices directly."
 # Columns the official submission converter removes before inserting `prediction`.

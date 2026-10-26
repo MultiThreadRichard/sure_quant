@@ -60,18 +60,23 @@ from llava_quant.llava_wa.utils import (
 )
 
 # Same data layout as the reference KV script, but rooted at this machine's copy.
-_MMNIAH_ROOT = Path("/data1/stu_Jiangtp/data/MM-NIAH/mm_niah_val")
+# _MMNIAH_ROOT = Path("/data1/stu_Jiangtp/data/MM-NIAH/mm_niah_val")
+_MMNIAH_ROOT = Path("/home/ecnu01/workspace/data/MM-NIAH/mm_niah_val")
+
 _MMNIAH_ANNOTATIONS = _MMNIAH_ROOT / "annotations" / "retrieval-text.jsonl"
 _MMNIAH_IMAGES_ROOT = _MMNIAH_ROOT / "mm_niah_dev" / "images"
 
 # Full-precision base the SureQuant save was quantized from.  Kept as a literal
 # (like ``mmbench_eval_surequant``) instead of importing ``llava_wa.config`` so
 # this eval does not follow that file's calibration-time edits.
-DEFAULT_FP16_CHECKPOINT = "/data1/stu_Jiangtp/models/llava-1.5-7b-hf"
-DEFAULT_MODEL_PATH = (
-    "/data1/stu_Jiangtp/sure_quant/model_saved/"
-    "llava_sure_all_w4a16_sharegpt4v_00/best_quantized_model"
-)
+# DEFAULT_FP16_CHECKPOINT = "/data1/stu_Jiangtp/models/llava-1.5-7b-hf"
+DEFAULT_FP16_CHECKPOINT = "/home/ecnu01/workspace/models/llava-1.5-7b-hf"
+
+# DEFAULT_MODEL_PATH = (
+#     "/data1/stu_Jiangtp/sure_quant/model_saved/"
+#     "llava_sure_all_w4a16_sharegpt4v_00/best_quantized_model"
+# )
+DEFAULT_MODEL_PATH = "/home/ecnu01/workspace/sure_quant/pipeline/runs/llava_w4a16_v1"
 
 # LLaVA-1.5 expands every ``<image>`` placeholder into 576 vision tokens.
 _IMAGE_TOKENS = 576
