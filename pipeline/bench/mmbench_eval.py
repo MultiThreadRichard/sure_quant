@@ -2,7 +2,9 @@
 
 ``--model-type`` selects what is graded: ``quantized`` (the default) loads a
 SureQuant save through ``--model-path``, ``fp16`` loads the full-precision
-checkpoint instead. Both modes write:
+checkpoint instead. A quantized save is dispatched on its artifact layout: a
+``k128_int4_v2`` (W4A4 integer) artifact goes through ``load_w4a4_int_llava``,
+anything else through ``load_quantized_llava``. Both modes write:
 
 * ``answers_<tag>.jsonl`` -- one record per (question, round), schema-compatible
   with ShareGPT4V's ``scripts/convert_mmbench_for_submission.py``.
@@ -50,9 +52,12 @@ import pandas as pd  # noqa: E402
 import torch  # noqa: E402
 from PIL import Image  # noqa: E402
 
+from component.artifact import _artifact_path  # noqa: E402
 from component.data import make_prompt, model_input_device  # noqa: E402
 from component.inference import load_quantized_llava, model_mode  # noqa: E402
-from component.paths import DEFAULT_CHECKPOINT
+from component.paths import DEFAULT_CHECKPOINT  # noqa: E402
+from component.w4a4_calibrate import LAYOUT as W4A4_INT_LAYOUT  # noqa: E402
+from component.w4a4_int_inference import load_w4a4_int_llava  # noqa: E402
 
 
 
@@ -160,25 +165,44 @@ def get_chunk(items: list[Any], num_chunks: int, chunk_idx: int) -> list[Any]:
     return chunks[chunk_idx]
 
 
+def artifact_layout(model_dir: Path) -> str | None:
+    """Return the ``quant.layout`` recorded in a SureQuant artifact header, if any."""
+    header = torch.load(
+        _artifact_path(model_dir), map_location="cpu", weights_only=True, mmap=True
+    )
+    layout = header.get("quant", {}).get("layout")
+    del header
+    return layout
+
+
 def resolve_model_source(args: argparse.Namespace) -> None:
     """Fill in the mode-dependent defaults for ``--model-path`` and ``--tag``.
 
     Mutates ``args`` in place, so every later consumer (the loader, ``model_id``,
     the artifact paths, the submission xlsx) agrees on what was graded. The
-    defaults are keyed off ``--model-type``: an fp16 run without ``--tag`` gets its
-    own artifact names, so it cannot silently overwrite the quantized answers in
-    the shared default ``--output-dir``.
+    defaults are keyed off ``--model-type`` and, for quantized saves, the artifact
+    layout: an fp16 or w4a4_v2 run without ``--tag`` gets its own artifact names,
+    so it cannot silently overwrite the w4a16 answers in the shared default
+    ``--output-dir``.
     """
     if args.model_path is None:
         args.model_path = (
             DEFAULT_FP16_CHECKPOINT if args.model_type == "fp16" else DEFAULT_MODEL_PATH
         )
     args.model_path = str(Path(args.model_path).expanduser())
+    args.quant_layout = None
+    if args.model_type == "quantized":
+        args.quant_layout = artifact_layout(Path(args.model_path))
     if not args.tag:
-        args.tag = "fp16" if args.model_type == "fp16" else "surequant_w4a16"
+        if args.model_type == "fp16":
+            args.tag = "fp16"
+        elif args.quant_layout == W4A4_INT_LAYOUT:
+            args.tag = "surequant_w4a4_v2"
+        else:
+            args.tag = "surequant_w4a16"
     print(
         f"Model source: {args.model_path} "
-        f"(model-type={args.model_type}, tag={args.tag})"
+        f"(model-type={args.model_type}, layout={args.quant_layout}, tag={args.tag})"
     )
 
 
@@ -204,9 +228,14 @@ def load_model_and_processor(args: argparse.Namespace) -> tuple[Any, Any]:
         model.eval()
         processor = AutoProcessor.from_pretrained(model_path)
     else:
-        print(f"Loading quantized model from {model_path}")
-        model, processor = load_quantized_llava(model_path, device=args.device_map, dtype=dtype)
-        print(f"Loaded {model_mode(model)} model", flush=True)
+        if args.quant_layout == W4A4_INT_LAYOUT:
+            print(f"Loading w4a4_v2 ({W4A4_INT_LAYOUT}) model from {model_path}")
+            model, processor = load_w4a4_int_llava(model_path, device=args.device_map, dtype=dtype)
+            print("Loaded w4a4_v2 model", flush=True)
+        else:
+            print(f"Loading quantized model from {model_path}")
+            model, processor = load_quantized_llava(model_path, device=args.device_map, dtype=dtype)
+            print(f"Loaded {model_mode(model)} model", flush=True)
     return model, processor
 
 
@@ -376,6 +405,7 @@ def run_eval(args: argparse.Namespace) -> dict[str, Any]:
         "tag": args.tag,
         "model_type": args.model_type,
         "model_path": str(args.model_path),
+        "quant_layout": args.quant_layout,
         "question_file": str(args.question_file),
         "num_questions_evaluated": len(rows),
         "num_questions_graded": graded_count,
@@ -461,7 +491,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("quantized", "fp16"),
         default="quantized",
         help=(
-            "quantized grades a SureQuant artifact via load_quantized_llava; fp16 "
+            "quantized grades a SureQuant artifact (w4a16 via load_quantized_llava, "
+            "k128_int4_v2 via load_w4a4_int_llava, detected from the header); fp16 "
             "grades the full-precision HF checkpoint with plain from_pretrained. "
             "Selects the default for --model-path and --tag."
         ),
@@ -471,7 +502,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Checkpoint to grade. Defaults to the SureQuant save for "
-            "--model-type quantized, or to the fp16 base checkpoint for fp16."
+            "--model-type quantized, or to the fp16 base checkpoint for fp16. "
+            "Point it at pipeline/runs/llava_w4a4_v2_asym_02 to grade w4a4_v2."
         ),
     )
     parser.add_argument("--question-file", default=DEFAULT_QUESTION_FILE)
@@ -479,7 +511,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--tag",
         default=None,
-        help="Artifact name suffix. Defaults to the --model-type (surequant_w4a16 or fp16).",
+        help=(
+            "Artifact name suffix. Defaults to surequant_w4a16, surequant_w4a4_v2 "
+            "or fp16, following the model source."
+        ),
     )
     parser.add_argument("--max-new-tokens", type=int, default=128)
     parser.add_argument(

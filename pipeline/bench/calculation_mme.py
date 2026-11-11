@@ -22,7 +22,18 @@ from llava_quant.llava_wa.config import PATH_PREFIX
 # output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_results/llava_w4a16/metrics'
 # output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_results/llava_w4a4/metrics'
 # output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v1/llava_w4a16_v1/metrics'
-output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v1/llava_w4a4_v1/metrics'
+# output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v1/llava_w4a4_v1/metrics'
+# output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v1/llava_w4a4_v2/metrics'
+# output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v2/llava_w4a4_v2_01/metrics'
+# output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v2/llava_w4a4_v2_asym_01/metrics'
+# output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v2/llava_w4a4_v2_asym_02/metrics'
+# output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v2/llava_w4a4_v2_asym_X1/metrics'
+# output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v2/llava_w4a4_v2_asym_X2/metrics'
+# output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v2/llava_w4a4_v2_asym_X3/metrics'
+output_path = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v2/llava_w4a4_v2_asym_X4/metrics'
+
+
+
 
 
 os.makedirs(output_path, exist_ok=True)
@@ -33,7 +44,16 @@ out_file_name = 'metric.txt'
 # src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_results/llava_w4a16'
 # src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_results/llava_w4a4'
 # src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v1/llava_w4a16_v1'
-src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v1/llava_w4a4_v1'
+# src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v1/llava_w4a4_v1'
+# src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v1/llava_w4a4_v2'
+# src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v2/llava_w4a4_v2_01'
+# src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v2/llava_w4a4_v2_asym_01'
+# src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v2/llava_w4a4_v2_asym_02'
+# src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v2/llava_w4a4_v2_asym_X1'
+# src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v2/llava_w4a4_v2_asym_X2'
+# src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v2/llava_w4a4_v2_asym_X3'
+src_partition_dir = '/home/ecnu01/workspace/sure_quant/pipeline/runs/bench/mme_v2/llava_w4a4_v2_asym_X4'
+
 
 
 

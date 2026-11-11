@@ -87,7 +87,7 @@
 **独立激活变换算子 act_rotate_quant 的设计**
 - **作用**：M > 4 时，在矩阵乘之前把输入激活 x 变成 x̂。它先把数据"搅匀"，再按块压成 4-bit，最后"搅回去"，输出仍是 fp16。
 - **为什么先搅匀**：激活中个别元素往往特别大。若直接按块取最大值定 scale，大值会拉大整块 scale，其余小值大多被量化成 0。先做旋转，能让块内各值大小更接近，再量化时损失更小。
-- **处理方式**：每行按 128 个元素切块。一个 warp（32 个线程）处理一块，每个线程持有 4 个值，全部留在寄存器中，不使用 shared memory，也不需要 barrier。网格为 (K/128, M)。
+- **处理方式**：每行按 128 个元素切块。一个 warp（32 个线程）处理一块，每个线程持有 4 个值，全部留在寄存器中，不使用 shared memory。块内数据交换只用 warp shuffle，因此不需要 `__syncthreads()`（块内所有 warp 的汇合点）。网格为 (K/128, M)。
 - **算法步骤**（对应 act_quant_sm120.cu）：
   1. **符号翻转**：每个位置乘上标定得到的 ±1，打乱数据的规律。
   2. **哈达玛变换（FWHT）**：128 个值分 7 轮两两相加或相减，每个输出都混合了全部输入；乘 1/√128 保持数值尺度。
@@ -127,7 +127,7 @@
 - **列的分配**：第 l 号线程持有列 l、l+32、l+64、l+96。蝶形中配对元素的距离（stride）决定了通信方式：
   - 距离 64 和 32：配对的两个元素属于同一线程的不同寄存器，直接读本线程寄存器即可，无需通信。
   - 距离 16 至 1：配对的两个元素属于同一 warp 的不同线程，用 `__shfl_xor_sync` 让线程直接从对方寄存器取值。
-- **shuffle 的含义**：warp 内线程之间的直接数据交换指令，数据从一个线程的寄存器进入另一个线程的寄存器，不写入任何内存，也不需要 barrier。通俗地说，相邻的人直接传纸条，而不是先放到公告板上再去取。
+- **shuffle 的含义**：warp 内线程之间的直接数据交换指令，数据从一个线程的寄存器进入另一个线程的寄存器，不写入任何内存；同一 warp 的线程同步执行，shuffle 本身即为 warp 内的同步，不需要 `__syncthreads()`。通俗地说，相邻的人直接传纸条，而不是先放到公告板上再去取。
 - **shared memory 里还剩什么**：只有只读的旋转角表（每块 448 个 cos/sin）和符号表（128 个）。它们对 CTA 内所有 warp 相同，需要广播读取，因此放在 shared memory 中，每个 CTA 加载一次。
 - **数据流**：每个元素从 global memory 读一次进寄存器，14 级变换全部在寄存器内完成，最后写回 global memory 一次。
 - **为什么快**：省去 28 次 shared memory 读写和 14 次同步（旧实现每级一次 `__syncthreads`）。寄存器访问延迟远低于 shared memory，shuffle 的开销也远小于"写内存、同步、读内存"。旧实现在 (M,N)=(4096,4096) 下实测 0.236 ms（285 GB/s）；源码注释认为同样的数据量按访存带宽仅需约 25 µs，这是估计值，本文档未复测新实现的耗时。
@@ -221,7 +221,7 @@
 #### B.4 两条推理路径
 - **decode（M ≤ 4）**：`w4a4_gemv_sm120` 把激活变换融合进流式 GEMV。
   - CTA 为 (⌈N/1024⌉, split_k)，256 线程，每线程 4 列。
-  - 每个 CTA 为自己的 K 段在 shared memory 中重建激活块 `s_x`，只有前 M 个 warp 参与变换，其余 warp 在 barrier 处等待。
+  - 每个 CTA 为自己的 K 段在 shared memory 中重建激活块 `s_x`，只有前 M 个 warp 参与变换，其余 warp 在 `__syncthreads()` 处等待。
   - 之后的累加与 W4A16 GEMV 完全相同，最后归约 partial。
   - 冗余：同一激活块被 ⌈N/1024⌉ 个 CTA 各重建一次。rot-optimize.md 第 9 节测得重建耗时约占融合 kernel 的 14%。
   - Launch 次数：每线性层 3 次（gemv、reduce、inverse），原先为 4 次。
@@ -303,3 +303,39 @@ inverse_rotate（cuda_ext.py）─► inverse_rotate_sm120：输出端 R_o^T + b
   ▼
 输出 y [M, N] fp16
 ```
+
+### F. CUDA Graph 解码推理（infer_full_qt.py 的 graph 模式）
+
+#### F.1 调用链
+- `infer_full_qt.py`：`generate_new_tokens(..., mode="graph")` 调用 `generate_graphed(model, inputs, max_new_tokens, eos_token_id, suppress_eos)`。`--decode` 默认同时运行 generate 与 graph 两种模式，`generate` 分支则调用 HF 的 `model.generate`。
+- `component/decode.py`：`generate_graphed` 是整个流程的入口，分为四步：静态 cache 建立与 prefill、单步函数定义、捕获 CUDA graph、逐 token 解码循环。
+
+#### F.2 关键函数与对应操作
+| 步骤 | 代码位置（decode.py） | 作用 |
+|---|---|---|
+| 静态 KV cache | `StaticCache(config=text_config, max_batch_size=1, max_cache_len=prompt_len + max_new_tokens)` | 预分配定长 cache，每步写入固定位置，使 graph 中的内存地址不变 |
+| 合并后长度 | `merged_prompt_length`、`image_token_count` | 按 LLaVA 展开后的长度（如 576 个图像 token）计算 prompt_len，决定 cache 大小与解码起始位置 |
+| prefill | `model(input_ids, pixel_values, past_key_values=cache, cache_position=arange(prompt_len))` | 完整 LLaVA 前向，视觉编码与整段 prompt 一次写入 cache，eager 执行，不进 graph |
+| 选 token | `pick(logits)` | 取最后一个位置的 logits，转 fp32，可选屏蔽 EOS，再 argmax（贪心） |
+| 静态输入 | `static_tok`、`static_pos` | 两块固定的设备张量，作为 graph 的输入；每步只用 `copy_` / `fill_` 更新它们 |
+| 单步前向 | `step()` 调用 `language_model(input_ids=static_tok, past_key_values=cache, cache_position=static_pos)` | 只跑语言模型部分，绕过顶层 LLaVA 的单 token 分支（该分支会对 `past_key_values[0][0]` 下标访问，StaticCache 不支持） |
+| 预热 | 侧流上调用 `step()` 两次 | 完成内核与分配器的初始化，避免捕获时出现首次调用的开销 |
+| 捕获 | `torch.cuda.CUDAGraph()` + `with torch.cuda.graph(graph): static_logits = step()` | 把一次单步的所有 CUDA 操作录制为一个 graph |
+| 回放 | `decode_logits()` → `graph.replay()` 后返回 `static_logits` | 每个 token 只需一次 replay，替代 Python 逐层发射的数百个 kernel |
+| 解码循环 | `for i in range(1, max_new_tokens)` | 每步：更新静态输入 → replay → pick → 追加结果 |
+
+#### F.3 需要注意的几点
+- **预热写入的位置**：预热与第一次 replay 都写入 cache 的 `prompt_len` 位置。循环开始前 `static_pos` 已设为 `prompt_len`，第一次 replay 会覆盖预热写入的内容，因此预热不会污染结果。
+- **捕获时固定的分支**：replay 不再执行 Python 代码，所有在捕获时确定的分支（如 `M` 的分流、`SharedInputGroup` 的缓存逻辑）都被固定为捕获时的路径。`M` 恒为 1，分流结果不变。
+- **graph 之外的操作**：`pick`（转 fp32、EOS 屏蔽、argmax）与 `copy_` / `fill_` 仍在 eager 模式下执行，每步都会发射 kernel。这部分开销不随 graph 消除。
+- **同步点**：`suppress_eos=True` 时循环内没有 Python 侧的 `int()` 同步；`suppress_eos=False`（允许自然停止）时，每步执行 `int(next_tok)` 判断 EOS，会引入一次同步。
+- **每次调用都重新捕获**：`StaticCache` 与 graph 在 `generate_graphed` 内部创建，benchmark 通过 `run_once` 的预热调用吸收首次捕获的成本。
+- **与 generate 的结果**：文档记录 graph 与 eager 静态 cache 的逐 token 结果完全一致（`test_decode.py::test_graph_decode_matches_eager_static_cache`），W4A16 全量产物上 generate 与 graph 输出逐字相同。
+
+#### F.4 实测（optimize_infer.md §5.4，同一时段 A/B）
+| 模型 | generate（tok/s） | graph（tok/s） |
+|---|---|---|
+| W4A16（全量产物） | 76.29 | 132.10 |
+| fp16 | 66.82 | 69.11 |
+
+W4A16 graph 相对 generate 快约 1.73 倍，fp16 仅约 1.03 倍。文档估计 generate 模式每 token 约 5.5 ms 的框架开销是差距的主要来源。

@@ -1,7 +1,11 @@
-"""Device-wide GPU memory (nvidia-smi memory.used) for loading and inferring LLaVA models (fp16 and quantized).
+"""Device-wide GPU memory (nvidia-smi memory.used) for loading and inferring LLaVA models: fp16, W4A16 and W4A4.
+
+The W4A4 slot is chosen with MEM_W4A4: v1 (runs/llava_w4a4_v1, label "w4a4", default) or v2
+(runs/llava_w4a4_v2_asym_02, label "w4a4_v2"). The layout of the artifact decides which loader runs.
 
 Each model runs in its own subprocess so the device-wide reading only sees that model.
 Run with CUDA_VISIBLE_DEVICES set to a single GPU index; that index is used for nvidia-smi.
+The summary txt is written to runs/memory/; no other files are written.
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -23,13 +28,22 @@ if str(PIPELINE_ROOT) not in sys.path:
 
 from component.paths import DEFAULT_CHECKPOINT  # noqa: E402
 
-SMOKE_DIR = PIPELINE_ROOT / "runs" / "memory"
+OUT_DIR = PIPELINE_ROOT / "runs" / "memory"
+RUN_STAMP = datetime.now().strftime("%Y%m%d_%H%M%S")
 PROMPT = "Please describe this image."
 MAX_NEW_TOKENS = 128
+W4A4_ARTIFACTS = {
+    "v1": ("w4a4", PIPELINE_ROOT / "runs" / "llava_w4a4_v1"),
+    "v2": ("w4a4_v2", PIPELINE_ROOT / "runs" / "llava_w4a4_v2_asym_02"),
+}
+W4A4_VARIANT = os.environ.get("MEM_W4A4", "v1")
+if W4A4_VARIANT not in W4A4_ARTIFACTS:
+    raise ValueError(f"MEM_W4A4 must be one of {sorted(W4A4_ARTIFACTS)}, got {W4A4_VARIANT!r}")
+W4A4_LABEL, W4A4_DIR = W4A4_ARTIFACTS[W4A4_VARIANT]
 MODELS = {
     "fp16": DEFAULT_CHECKPOINT,
-    "w4a16_v1": PIPELINE_ROOT / "runs" / "llava_w4a16_v1",
-    "w4a4_v1": PIPELINE_ROOT / "runs" / "llava_w4a4_v1",
+    "w4a16": PIPELINE_ROOT / "runs" / "llava_w4a16_v1",
+    W4A4_LABEL: W4A4_DIR,
 }
 
 
@@ -86,22 +100,36 @@ def load_fp16(checkpoint: str, device: str):
     return model, AutoProcessor.from_pretrained(checkpoint)
 
 
+def _is_w4a4_int_artifact(model_dir: Path) -> bool:
+    import torch
+
+    from component.artifact import _artifact_path
+    from component.w4a4_calibrate import LAYOUT as W4A4_INT_LAYOUT
+
+    header = torch.load(_artifact_path(model_dir), map_location="cpu", weights_only=True, mmap=True)
+    return header.get("quant", {}).get("layout") == W4A4_INT_LAYOUT
+
+
 def _worker(name: str, model_dir: Path) -> None:
     import torch
 
     from component.data import load_image_files
     from component.inference import generate_answers, load_quantized_llava, model_mode
     from component.paths import DEFAULT_INFERENCE_IMAGES
+    from component.w4a4_int_inference import load_w4a4_int_llava
 
     index = _physical_index()
     baseline = _smi_used_mib(index)
     sampler = _Sampler(index)
     sampler.start()
 
+    int_artifact = name != "fp16" and _is_w4a4_int_artifact(model_dir)
     sampler.phase = "load"
     start = time.time()
     if name == "fp16":
         model, processor = load_fp16(str(model_dir), device="cuda")
+    elif int_artifact:
+        model, processor = load_w4a4_int_llava(model_dir, device="cuda")
     else:
         model, processor = load_quantized_llava(model_dir, device="cuda")
     torch.cuda.synchronize()
@@ -126,7 +154,12 @@ def _worker(name: str, model_dir: Path) -> None:
         "peak_allocated_mib": torch.cuda.max_memory_allocated() / 2**20,
     }
     sampler.stop()
-    mode = "fp16" if name == "fp16" else model_mode(model)
+    if name == "fp16":
+        mode = "fp16"
+    elif int_artifact:
+        mode = W4A4_LABEL
+    else:
+        mode = model_mode(model)
     del model
     gc.collect()
     torch.cuda.empty_cache()
@@ -153,8 +186,6 @@ def _worker(name: str, model_dir: Path) -> None:
 
 
 def _run_model(name: str, model_dir: Path) -> dict:
-    log_path = SMOKE_DIR / f"memory_footprint_{name}.log"
-    SMOKE_DIR.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), "--worker", name, str(model_dir)],
         capture_output=True,
@@ -162,10 +193,9 @@ def _run_model(name: str, model_dir: Path) -> dict:
         cwd=PIPELINE_ROOT,
         env=os.environ.copy(),
     )
-    log_path.write_text(proc.stdout + "\n--- stderr ---\n" + proc.stderr, encoding="utf-8")
-    assert proc.returncode == 0, f"{name} worker failed, see {log_path}"
+    assert proc.returncode == 0, f"{name} worker failed:\n{proc.stderr[-4000:]}"
     lines = [line for line in proc.stdout.splitlines() if line.startswith("RESULT ")]
-    assert lines, f"no RESULT line in {log_path}"
+    assert lines, f"no RESULT line from {name} worker:\n{proc.stdout[-2000:]}"
     return json.loads(lines[-1][len("RESULT ") :])
 
 
@@ -200,8 +230,10 @@ def memory_results():
         return
     text = "\n".join(["", "=== 显存统计 ==="] + _summary_lines(results))
     print(text, flush=True)
-    SMOKE_DIR.mkdir(parents=True, exist_ok=True)
-    (SMOKE_DIR / "memory_footprint_summary.txt").write_text(text.lstrip() + "\n", encoding="utf-8")
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (OUT_DIR / f"memory_footprint_summary_{W4A4_VARIANT}_{RUN_STAMP}.txt").write_text(
+        text.lstrip() + "\n", encoding="utf-8"
+    )
 
 
 @pytest.mark.parametrize("name", list(MODELS))
@@ -215,8 +247,7 @@ def test_memory_footprint(name, memory_results):
     result = _run_model(name, model_dir)
     memory_results[name] = result
 
-    expected_mode = "fp16" if name == "fp16" else ("w4a4" if name.startswith("w4a4") else "w4a16")
-    assert result["mode"] == expected_mode
+    assert result["mode"] == name
     assert len(result["answers"]) == 2
     assert all(answer.strip() for answer in result["answers"])
     assert result["after_load_mib"] > result["baseline_mib"]

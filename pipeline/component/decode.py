@@ -58,9 +58,10 @@ def generate_graphed(
         past_key_values=cache,
         use_cache=True,
         cache_position=torch.arange(prompt_len, device=device),
+        num_logits_to_keep=1,
     )
-    if prefill.logits.shape[1] != prompt_len:
-        raise RuntimeError(f"expanded prompt is {prefill.logits.shape[1]} tokens, expected {prompt_len}")
+    if cache.get_seq_length() != prompt_len:
+        raise RuntimeError(f"expanded prompt filled {cache.get_seq_length()} cache slots, expected {prompt_len}")
     next_tok = pick(prefill.logits[:, -1])
     del prefill
 

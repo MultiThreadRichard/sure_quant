@@ -1,4 +1,4 @@
-"""MME benchmark for pipeline W4A16/W4A4 artifacts, inference via model.generate only."""
+"""MME benchmark for pipeline W4A16/W4A4 artifacts (v1 fake-quant or k128_int4_v2 integer), inference via model.generate only."""
 
 from __future__ import annotations
 
@@ -16,9 +16,12 @@ import torch  # noqa: E402
 from datasets import load_dataset  # noqa: E402
 from tqdm import tqdm  # noqa: E402
 
+from component.artifact import _artifact_path  # noqa: E402
 from component.data import model_input_device  # noqa: E402
 from component.inference import load_quantized_llava  # noqa: E402
 from component.paths import HOME, RUNS_DIR  # noqa: E402
+from component.w4a4_calibrate import LAYOUT as W4A4_INT_LAYOUT  # noqa: E402
+from component.w4a4_int_inference import load_w4a4_int_llava  # noqa: E402
 
 MME_DATA_DIR = HOME / "workspace" / "data" / "MME" / "data"
 MME_DATA_FILES = (
@@ -28,7 +31,14 @@ MME_DATA_FILES = (
     "test-00003-of-00004-53ae1794f93b1e35.parquet",
 )
 DEFAULT_MODEL_DIR = RUNS_DIR / "llava_w4a16_v1"
-DEFAULT_OUTPUT_DIR = PIPELINE_ROOT / "runs" / "bench" / "mme_v1"
+DEFAULT_OUTPUT_DIR = PIPELINE_ROOT / "runs" / "bench" / "mme_v2"
+
+
+def load_model(model_dir: Path, device: str):
+    header = torch.load(_artifact_path(model_dir), map_location="cpu", weights_only=True, mmap=True)
+    if header.get("quant", {}).get("layout") == W4A4_INT_LAYOUT:
+        return load_w4a4_int_llava(model_dir, device=device)
+    return load_quantized_llava(model_dir, device=device)
 
 
 def run_mme(
@@ -101,7 +111,7 @@ def main() -> None:
         torch.cuda.set_device(device)
     model_dir = Path(args.model_dir)
     start = time.time()
-    model, processor = load_quantized_llava(model_dir, device=args.device)
+    model, processor = load_model(model_dir, args.device)
     print(f"Loaded {model_dir} in {time.time() - start:.1f}s", flush=True)
 
     run_mme(

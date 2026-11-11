@@ -115,6 +115,72 @@ def collect_linear_inputs(
     return {name: value.contiguous() for name, value in activations.items()}
 
 
+def merge_bottom_k(
+    values: torch.Tensor | None,
+    keys: torch.Tensor | None,
+    new_values: torch.Tensor,
+    new_keys: torch.Tensor,
+    capacity: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Keep the `capacity` rows with the smallest random keys; i.i.d. keys make this a uniform sample."""
+    if values is not None:
+        new_values = torch.cat((values, new_values), dim=0)
+        new_keys = torch.cat((keys, new_keys), dim=0)
+    if len(new_values) > capacity:
+        keep = torch.topk(new_keys, capacity, largest=False).indices
+        new_values, new_keys = new_values[keep], new_keys[keep]
+    return new_values, new_keys
+
+
+@torch.inference_mode()
+def collect_linear_inputs_uniform(
+    model: nn.Module,
+    processor: Any,
+    images: Iterable[Any],
+    *,
+    prompt: str,
+    layer_names: Sequence[str],
+    max_vectors_per_layer: int,
+    seed: int,
+) -> dict[str, torch.Tensor]:
+    """Uniform sample of each linear's input vectors across all images, flattened to [N, in].
+
+    Each vector gets an i.i.d. random key and the buffer keeps the smallest keys seen so far. Unlike
+    collect_linear_inputs, which re-subsamples after every image, no image is favoured by its position.
+    """
+    model.eval()
+    wanted = set(layer_names)
+    store: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
+    generator = torch.Generator().manual_seed(seed)
+
+    def make_hook(name: str):
+        def hook(_module, inputs, _output):
+            value = inputs[0].detach().reshape(-1, inputs[0].shape[-1]).float().cpu()
+            key = torch.rand(len(value), generator=generator)
+            store[name] = merge_bottom_k(*store.get(name, (None, None)), value, key, max_vectors_per_layer)
+
+        return hook
+
+    handles = [
+        module.register_forward_hook(make_hook(name))
+        for name, module in model.named_modules()
+        if name in wanted
+    ]
+    device = model_input_device(model)
+    try:
+        for image in images:
+            inputs = processor(images=image, text=prompt, return_tensors="pt").to(device)
+            model(**inputs)
+            del inputs
+    finally:
+        for handle in handles:
+            handle.remove()
+    missing = wanted - set(store)
+    if missing:
+        raise RuntimeError(f"No activations captured for {sorted(missing)[:5]}")
+    return {name: values.contiguous() for name, (values, _) in store.items()}
+
+
 def split_train_validation(
     values: torch.Tensor, validation_fraction: float, seed: int
 ) -> tuple[torch.Tensor, torch.Tensor]:
