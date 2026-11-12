@@ -1,4 +1,4 @@
-"""Per-step timing of one W4A16Linear at decode (M=1) and prefill (M=~600) shapes."""
+"""Per-step timing of one SureQlinear at decode (M=1) and prefill (M=~600) shapes."""
 
 import sys
 from pathlib import Path
@@ -10,7 +10,7 @@ import torch  # noqa: E402
 from component.calibrate import CalibrationSettings, LayerSearch, _export_layer  # noqa: E402
 from component.cuda_ext import act_rotate_quant, inverse_rotate, w4a16_matmul  # noqa: E402
 from component.grid import Trial  # noqa: E402
-from component.qlinear import W4A16Linear  # noqa: E402
+from component.qlinear import SureQlinear  # noqa: E402
 from component.rotation import make_quantizer  # noqa: E402
 
 SPEC = {"block_size": 128, "num_bits": 4, "clip_ratio": 0.9, "scale_granularity": "per_vector_block",
@@ -29,7 +29,7 @@ def make_layer(in_f, out_f, device):
     search = LayerSearch(name="x", in_features=in_f, out_features=out_f)
     settings = CalibrationSettings(grid={}, device=device)
     state = _export_layer(search, weight, settings, trial, act_q.state_dict(), trial, weight_q.state_dict())
-    return W4A16Linear(state, None, device=device)
+    return SureQlinear(state, None, device=device)
 
 
 def timed(fn, iters=200):

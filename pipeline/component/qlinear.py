@@ -13,7 +13,7 @@ from .rotation import kernel_rotation_params, make_quantizer
 SHARED_INPUT_PROJECTIONS =(("q_proj", "k_proj", "v_proj"), ("gate_proj", "up_proj"))
 
 
-class W4A16Linear(nn.Module):
+class SureQlinear(nn.Module):
     def __init__(
         self,
         state: dict[str, Any],
@@ -147,7 +147,7 @@ class SharedInputMember(nn.Module):
         return f"in_features={self.in_features}, out_features={self.out_features}, slot={self.slot}"
 
 
-W4A16_MODULES = (W4A16Linear, SharedInputMember)
+W4A16_MODULES = (SureQlinear, SharedInputMember)
 
 
 def plan_shared_input_groups(layers: dict[str, dict[str, Any]]) -> list[list[str]]:

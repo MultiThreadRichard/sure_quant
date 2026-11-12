@@ -40,9 +40,9 @@ def load_variant(variant: str, model_dir: str, device: str):
 
         return load_w4a4_int_llava(model_dir, device=device)
     if variant == "v1_fakequant":
-        from component.inference import load_quantized_llava
+        from component.inference import load_quantized_model
 
-        return load_quantized_llava(model_dir, device=device)
+        return load_quantized_model(model_dir, device=device)
     raise ValueError(variant)
 
 

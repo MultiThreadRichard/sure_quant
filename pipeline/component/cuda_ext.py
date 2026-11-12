@@ -10,11 +10,12 @@ from torch.utils import cpp_extension
 from .paths import ACT_CUDA_SOURCE, BUILD_DIR, CUDA_SOURCE, RMSNORM_CUDA_SOURCE, W4A4_CUDA_SOURCE
 
 _EXTS: dict[str, object] = {}
+_ARCH_LIST = "12.0+PTX"
 
 
 def _load(name: str, source) -> object:
     if name not in _EXTS:
-        os.environ.setdefault("TORCH_CUDA_ARCH_LIST", "12.0+PTX")
+        os.environ["TORCH_CUDA_ARCH_LIST"] = _ARCH_LIST
         build_dir = BUILD_DIR / name
         build_dir.mkdir(parents=True, exist_ok=True)
         _EXTS[name] = cpp_extension.load(
@@ -42,6 +43,12 @@ def _norm_ext():
 
 def _w4a4_ext():
     return _load("w4a4_sm120_ops", W4A4_CUDA_SOURCE)
+
+
+def warm_up() -> None:
+    """Build or load the W4A16 kernels used by stage2 so that no compilation happens inside generation."""
+    _ext()
+    _norm_ext()
 
 
 def rmsnorm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:

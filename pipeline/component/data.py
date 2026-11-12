@@ -10,6 +10,8 @@ from typing import Any
 import torch
 from torch import nn
 
+from .model_spec import LLAVA, ArchSpec
+
 
 def load_parquet_images(path: str | Path, column: str, count: int) -> list[Any]:
     import pyarrow.parquet as pq
@@ -45,15 +47,10 @@ def selected_linear_names(
     quantize_vision: bool,
     quantize_mm_proj: bool,
     quantize_language: bool,
+    spec: ArchSpec = LLAVA,
 ) -> list[str]:
-    """Linear layers whose in and out dims both fit the 128-wide kernel blocks."""
-    prefixes = []
-    if quantize_vision:
-        prefixes += ["vision_tower.", "model.vision_tower."]
-    if quantize_mm_proj:
-        prefixes += ["multi_modal_projector.", "model.multi_modal_projector."]
-    if quantize_language:
-        prefixes += ["language_model.", "model.language_model."]
+    """Linear layers under the arch's prefixes whose in and out dims both fit the 128-wide kernel blocks."""
+    prefixes = spec.prefixes(vision=quantize_vision, mm_proj=quantize_mm_proj, language=quantize_language)
     names = []
     for name, module in model.named_modules():
         if not isinstance(module, nn.Linear) or "lm_head" in name:

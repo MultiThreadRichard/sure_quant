@@ -24,7 +24,7 @@ import torch  # noqa: E402
 from torch.profiler import ProfilerActivity, profile  # noqa: E402
 
 from component.data import load_image_files, make_prompt, model_input_device  # noqa: E402
-from component.decode import generate_graphed  # noqa: E402
+from component.decode import generate_graphed_llava  # noqa: E402
 from component.paths import DEFAULT_CHECKPOINT, DEFAULT_INFERENCE_IMAGES, RUNS_DIR  # noqa: E402
 
 
@@ -49,7 +49,7 @@ def decode_fn(model, inputs, decode: str, eos: int):
         return run
 
     def run(n_new: int) -> torch.Tensor:
-        return generate_graphed(model, inputs, max_new_tokens=n_new, eos_token_id=eos, suppress_eos=True)
+        return generate_graphed_llava(model, inputs, max_new_tokens=n_new, eos_token_id=eos, suppress_eos=True)
     return run
 
 

@@ -1,4 +1,4 @@
-"""Stage 2: rebuild the stock LlavaForConditionalGeneration and swap in W4A16 linears."""
+"""Stage 2: rebuild the stock HF model for the artifact's arch and swap in W4A16 linears."""
 
 from __future__ import annotations
 
@@ -11,11 +11,12 @@ from torch import nn
 from .artifact import load_artifact
 from .fused_ops import fuse_rmsnorm
 from .data import make_prompt, model_input_device
+from .model_spec import ArchSpec, spec_for_model_dir
 from .qlinear import (
     W4A16_MODULES,
     SharedInputGroup,
     SharedInputMember,
-    W4A16Linear,
+    SureQlinear,
     plan_shared_input_groups,
 )
 
@@ -25,7 +26,19 @@ def _replace_module(model: nn.Module, name: str, new: nn.Module) -> None:
     setattr(model.get_submodule(parent_name) if parent_name else model, child, new)
 
 
-def load_quantized_llava(
+def _check_artifact_matches(artifact: dict[str, Any], spec: ArchSpec, config: Any) -> None:
+    if artifact.get("arch", "llava") != spec.arch:
+        raise ValueError(f"artifact arch {artifact.get('arch')!r} does not match model dir arch {spec.arch!r}")
+    if artifact.get("padding", {}) != spec.padding_info():
+        raise ValueError(f"artifact padding {artifact.get('padding')} does not match arch {spec.arch!r}")
+    if spec.padded_vision_mlp is not None and config.vision_config.intermediate_size != spec.padded_vision_mlp:
+        raise ValueError(
+            f"config vision intermediate_size {config.vision_config.intermediate_size} "
+            f"!= padded {spec.padded_vision_mlp}"
+        )
+
+
+def load_quantized_model(
     model_dir: str | Path,
     *,
     device: str = "cuda",
@@ -33,18 +46,21 @@ def load_quantized_llava(
     fuse_shared_inputs: bool = True,
     fuse_norms: bool = True,
 ) -> tuple[nn.Module, Any]:
+    """Load a stage1 artifact directory for any supported arch (LLaVA or Qwen2.5-VL)."""
     from accelerate import init_empty_weights
-    from transformers import AutoProcessor, LlavaConfig, LlavaForConditionalGeneration
+    from transformers import AutoConfig, AutoProcessor
     from transformers.modeling_utils import no_init_weights
 
     model_dir = Path(model_dir)
-    config = LlavaConfig.from_pretrained(model_dir)
+    spec = spec_for_model_dir(model_dir)
+    config = AutoConfig.from_pretrained(model_dir)
     artifact = load_artifact(model_dir)
+    _check_artifact_matches(artifact, spec, config)
     layers = artifact["layers"]
     dense = artifact["dense_state"]
 
     with torch.device(device), no_init_weights(), init_empty_weights(include_buffers=False):
-        model = LlavaForConditionalGeneration._from_config(config, torch_dtype=dtype)
+        model = spec.model_class()._from_config(config, torch_dtype=dtype)
 
     def bias_of(name: str) -> torch.Tensor | None:
         if model.get_submodule(name).bias is None:
@@ -56,7 +72,7 @@ def load_quantized_llava(
     for name, state in layers.items():
         if name in grouped:
             continue
-        _replace_module(model, name, W4A16Linear(state, bias_of(name), device=device, dtype=dtype))
+        _replace_module(model, name, SureQlinear(state, bias_of(name), device=device, dtype=dtype))
 
     for names in groups:
         group = SharedInputGroup(
@@ -86,7 +102,7 @@ def load_quantized_llava(
 
 
 def model_mode(model: nn.Module) -> str:
-    """'w4a4' when every W4A16Linear quantizes activations, 'w4a16' when none does."""
+    """'w4a4' when every SureQlinear quantizes activations, 'w4a16' when none does."""
     flags = {module.act_enabled for module in model.modules() if isinstance(module, W4A16_MODULES)}
     if flags == {True}:
         return "w4a4"

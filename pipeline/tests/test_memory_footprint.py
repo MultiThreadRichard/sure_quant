@@ -114,7 +114,7 @@ def _worker(name: str, model_dir: Path) -> None:
     import torch
 
     from component.data import load_image_files
-    from component.inference import generate_answers, load_quantized_llava, model_mode
+    from component.inference import generate_answers, load_quantized_model, model_mode
     from component.paths import DEFAULT_INFERENCE_IMAGES
     from component.w4a4_int_inference import load_w4a4_int_llava
 
@@ -131,7 +131,7 @@ def _worker(name: str, model_dir: Path) -> None:
     elif int_artifact:
         model, processor = load_w4a4_int_llava(model_dir, device="cuda")
     else:
-        model, processor = load_quantized_llava(model_dir, device="cuda")
+        model, processor = load_quantized_model(model_dir, device="cuda")
     torch.cuda.synchronize()
     load_seconds = time.time() - start
     after_load = _smi_used_mib(index)

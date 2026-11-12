@@ -1,12 +1,14 @@
-"""Benchmark fp16, W4A16 and W4A4 LLaVA models: answers and decode tokens/s.
+"""Benchmark fp16, W4A16 and W4A4 models (LLaVA-1.5 or Qwen2.5-VL): answers and decode tokens/s.
 
---models selects the variants to run in one process (fp16, w4a16, w4a4). The w4a4 variant is read from
+--models selects the variants to run in one process (fp16, w4a16, w4a4). --checkpoint is the fp16 model and
+--w4a16-dir the W4A16 artifact; each arch is read from its config.json. The w4a4 variant is read from
 --w4a4-dir: a k128_int4_v2 artifact (e.g. runs/llava_w4a4_v2_asym_02) is detected from its layout and loaded
-through the integer kernels; any other W4A4 artifact (v1 fake-quant) is loaded through load_quantized_llava.
+through the integer kernels (LLaVA only); any other W4A4 artifact (v1 fake-quant) is loaded through
+load_quantized_model.
 
 Two decode modes run on each model:
-  generate  HF model.generate with the default dynamic KV cache.
-  graph     static KV cache, every single-token step replayed as one CUDA graph.
+  generate  HF model.generate with the default dynamic KV cache (all archs).
+  graph     static KV cache, every single-token step replayed as one CUDA graph (LLaVA and Qwen2.5-VL).
 """
 
 from __future__ import annotations
@@ -25,8 +27,9 @@ import torch  # noqa: E402
 
 from component.artifact import _artifact_path  # noqa: E402
 from component.data import load_image_files, make_prompt, model_input_device  # noqa: E402
-from component.decode import generate_graphed  # noqa: E402
-from component.inference import load_quantized_llava, model_mode  # noqa: E402
+from component.decode import generate_graphed_llava, generate_graphed_qwen25vl  # noqa: E402
+from component.inference import load_quantized_model, model_mode  # noqa: E402
+from component.model_spec import ArchSpec, spec_for_model_dir  # noqa: E402
 from component.paths import (  # noqa: E402
     DEFAULT_CHECKPOINT,
     DEFAULT_INFERENCE_IMAGES,
@@ -76,22 +79,24 @@ def is_w4a4_int_artifact(model_dir: str) -> bool:
     return header.get("quant", {}).get("layout") == W4A4_INT_LAYOUT
 
 
-def load_fp16(checkpoint: str, device: str):
-    from transformers import AutoProcessor, LlavaForConditionalGeneration
+def load_fp16(checkpoint: str, device: str, spec: ArchSpec):
+    from transformers import AutoProcessor
 
-    model = LlavaForConditionalGeneration.from_pretrained(
-        checkpoint, torch_dtype=torch.float16, device_map={"": device}
+    model = spec.model_class().from_pretrained(
+        checkpoint, dtype=torch.float16, device_map={"": device}
     ).eval()
     return model, AutoProcessor.from_pretrained(checkpoint)
 
 
 def load_variant(name: str, args):
-    """Return (label, model, processor) for one of MODEL_CHOICES."""
+    """Return (label, spec, model, processor) for one of MODEL_CHOICES."""
     if name == "fp16":
-        model, processor = load_fp16(args.checkpoint, args.device)
-        return "fp16", model, processor
+        spec = spec_for_model_dir(args.checkpoint)
+        model, processor = load_fp16(args.checkpoint, args.device, spec)
+        return "fp16", spec, model, processor
     if name == "w4a16":
-        model, processor = load_quantized_llava(
+        spec = spec_for_model_dir(args.w4a16_dir)
+        model, processor = load_quantized_model(
             args.w4a16_dir,
             device=args.device,
             fuse_shared_inputs=args.fuse_shared_inputs,
@@ -99,11 +104,12 @@ def load_variant(name: str, args):
         )
         if model_mode(model) != "w4a16":
             raise RuntimeError(f"{args.w4a16_dir} is not a W4A16 artifact")
-        return "w4a16", model, processor
+        return "w4a16", spec, model, processor
+    spec = spec_for_model_dir(args.w4a4_dir)
     if is_w4a4_int_artifact(args.w4a4_dir):
         model, processor = load_w4a4_int_llava(args.w4a4_dir, device=args.device, fuse_norms=args.fuse_norms)
-        return "w4a4_v2", model, processor
-    model, processor = load_quantized_llava(
+        return "w4a4_v2", spec, model, processor
+    model, processor = load_quantized_model(
         args.w4a4_dir,
         device=args.device,
         fuse_shared_inputs=args.fuse_shared_inputs,
@@ -111,14 +117,17 @@ def load_variant(name: str, args):
     )
     if model_mode(model) != "w4a4":
         raise RuntimeError(f"{args.w4a4_dir} is not a W4A4 artifact")
-    return "w4a4", model, processor
+    return "w4a4", spec, model, processor
+
+
+GRAPH_DECODERS = {"llava": generate_graphed_llava, "qwen25vl": generate_graphed_qwen25vl}
 
 
 @torch.inference_mode()
-def generate_new_tokens(model, processor, inputs, args, mode: str) -> torch.Tensor:
+def generate_new_tokens(model, processor, inputs, args, mode: str, spec: ArchSpec) -> torch.Tensor:
     eos = processor.tokenizer.eos_token_id
     if mode == "graph":
-        return generate_graphed(
+        return GRAPH_DECODERS[spec.arch](
             model,
             inputs,
             max_new_tokens=args.max_new_tokens,
@@ -133,7 +142,7 @@ def generate_new_tokens(model, processor, inputs, args, mode: str) -> torch.Tens
 
 
 @torch.inference_mode()
-def benchmark(model, processor, images, args, mode: str) -> dict:
+def benchmark(model, processor, images, args, mode: str, spec: ArchSpec) -> dict:
     device = model_input_device(model)
     prompt_text = make_prompt(processor, args.prompt)
 
@@ -141,7 +150,7 @@ def benchmark(model, processor, images, args, mode: str) -> dict:
         inputs = processor(images=image, text=prompt_text, return_tensors="pt").to(device)
         torch.cuda.synchronize(device)
         start = time.perf_counter()
-        new_tokens = generate_new_tokens(model, processor, inputs, args, mode)
+        new_tokens = generate_new_tokens(model, processor, inputs, args, mode, spec)
         torch.cuda.synchronize(device)
         elapsed = time.perf_counter() - start
         text = processor.batch_decode(
@@ -149,6 +158,9 @@ def benchmark(model, processor, images, args, mode: str) -> dict:
         )[0].strip()
         return int(new_tokens.shape[1]), elapsed, text
 
+    torch.cuda.synchronize(device)
+    resident_bytes = torch.cuda.memory_allocated(device)
+    torch.cuda.reset_peak_memory_stats(device)
     run_once(images[0])  # warm-up: first call pays allocator, kernel setup and graph capture costs
 
     total_tokens, total_seconds = 0, 0.0
@@ -165,16 +177,19 @@ def benchmark(model, processor, images, args, mode: str) -> dict:
         "generated_tokens": total_tokens,
         "decode_seconds": total_seconds,
         "tokens_per_second": total_tokens / total_seconds,
+        "resident_mib": resident_bytes / 2**20,
+        "peak_mib": torch.cuda.max_memory_allocated(device) / 2**20,
     }
 
 
 def run_variant(name: str, images, args) -> list[dict]:
     start = time.perf_counter()
-    label, model, processor = load_variant(name, args)
+    label, spec, model, processor = load_variant(name, args)
     load_seconds = time.perf_counter() - start
+    images = [spec.prepare_image(image) for image in images]
     results = []
     for mode in args.decode:
-        result = benchmark(model, processor, images, args, mode)
+        result = benchmark(model, processor, images, args, mode, spec)
         result.update(model=label, mode=mode, load_seconds=load_seconds)
         results.append(result)
     del model
@@ -195,7 +210,8 @@ def main() -> None:
         print(
             f"{result['model']:8s} {result['mode']:8s} load={result['load_seconds']:6.1f}s "
             f"tokens={result['generated_tokens']} decode={result['decode_seconds']:.2f}s "
-            f"tok/s={result['tokens_per_second']:.2f}"
+            f"tok/s={result['tokens_per_second']:.2f} "
+            f"resident={result['resident_mib']:.0f}MiB peak={result['peak_mib']:.0f}MiB"
         )
     fp16 = {r["mode"]: r for r in results if r["model"] == "fp16"}
     for result in results:

@@ -11,7 +11,7 @@ the same path -- the label shown in tables is read from the loaded model.
 * **fp16** -- ``--baseline-checkpoint`` (default the LLaVA-1.5-7b base the save was
   quantized from), loaded with plain ``from_pretrained``.
 * **w4a16 / w4a4** -- the SureQuant save, loaded through
-  ``component.inference.load_quantized_llava`` (same path the MMBench eval uses).
+  ``component.inference.load_quantized_model`` (same path the MMBench eval uses).
 
 Both sides run through the *same* ``decode_greedy`` loop with ``quantizer=None``,
 so the only difference between the two streams is the weight quantization; that is
@@ -66,7 +66,7 @@ import numpy as np
 import torch
 
 from component.data import model_input_device
-from component.inference import load_quantized_llava, model_mode
+from component.inference import load_quantized_model, model_mode
 from llava_quant.llava_wa.utils import (
     compute_step_cos_pcc,
     compute_step_kl,
@@ -370,7 +370,7 @@ def load_models(args: argparse.Namespace):
         raise FileNotFoundError(f"Not a HF model directory (no config.json): {model_path}")
 
     print(f"[load] quantized model from {model_path}")
-    quant_model, processor = load_quantized_llava(
+    quant_model, processor = load_quantized_model(
         model_path, device=args.device_map, dtype=dtype
     )
     print(f"[load] loaded {model_mode(quant_model)} model", flush=True)

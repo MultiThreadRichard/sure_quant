@@ -18,7 +18,7 @@ from tqdm import tqdm  # noqa: E402
 
 from component.artifact import _artifact_path  # noqa: E402
 from component.data import model_input_device  # noqa: E402
-from component.inference import load_quantized_llava  # noqa: E402
+from component.inference import load_quantized_model  # noqa: E402
 from component.paths import HOME, RUNS_DIR  # noqa: E402
 from component.w4a4_calibrate import LAYOUT as W4A4_INT_LAYOUT  # noqa: E402
 from component.w4a4_int_inference import load_w4a4_int_llava  # noqa: E402
@@ -38,7 +38,7 @@ def load_model(model_dir: Path, device: str):
     header = torch.load(_artifact_path(model_dir), map_location="cpu", weights_only=True, mmap=True)
     if header.get("quant", {}).get("layout") == W4A4_INT_LAYOUT:
         return load_w4a4_int_llava(model_dir, device=device)
-    return load_quantized_llava(model_dir, device=device)
+    return load_quantized_model(model_dir, device=device)
 
 
 def run_mme(

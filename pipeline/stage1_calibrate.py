@@ -1,4 +1,4 @@
-"""Stage 1: grid-searched SureQuant calibration of LLaVA-1.5 and export of the W4A16 artifact."""
+"""Stage 1: grid-searched SureQuant calibration of LLaVA-1.5 or Qwen2.5-VL and export of the W4A16 artifact."""
 
 from __future__ import annotations
 
@@ -15,7 +15,8 @@ import torch  # noqa: E402
 
 from component.artifact import save_artifact  # noqa: E402
 from component.calibrate import ACTIVATION_CLIP_GRID, CalibrationSettings, run_calibration  # noqa: E402
-from component.data import load_parquet_images  # noqa: E402
+from component.data import load_parquet_images, selected_linear_names  # noqa: E402
+from component.model_spec import ARCH_CHOICES, resolve_spec  # noqa: E402
 from component.paths import (  # noqa: E402
     DEFAULT_CALIBRATION_PARQUET,
     DEFAULT_CHECKPOINT,
@@ -40,6 +41,12 @@ def _int_grid(value: str) -> list[int]:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", default=str(DEFAULT_CHECKPOINT))
+    parser.add_argument(
+        "--arch",
+        choices=ARCH_CHOICES,
+        default="auto",
+        help="auto reads model_type from the checkpoint config.json",
+    )
     parser.add_argument("--calib-parquet", default=str(DEFAULT_CALIBRATION_PARQUET))
     parser.add_argument("--image-column", default="image")
     parser.add_argument("--calibration-samples", type=int, default=128)
@@ -51,7 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-dir",
         default=None,
-        help="defaults to runs/llava_w4a4 or runs/llava_w4a16 depending on --quantize-activation",
+        help="defaults to runs/<arch>_w4a4 or runs/<arch>_w4a16 depending on --quantize-activation",
     )
     parser.add_argument("--selection", choices=("per_layer", "global"), default="per_layer")
     parser.add_argument("--calibration-steps", type=_int_grid, default=[200])
@@ -89,8 +96,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = build_parser().parse_args()
-    from transformers import AutoProcessor, LlavaForConditionalGeneration
+    from transformers import AutoProcessor
 
+    spec = resolve_spec(args.arch, args.checkpoint)
     settings = CalibrationSettings(
         grid={
             "calibration_steps": args.calibration_steps,
@@ -116,16 +124,34 @@ def main() -> None:
         quantize_weight=args.quantize_weight,
         quantize_activation=args.quantize_activation,
         activation_clip_grid=args.activation_clip_grid,
+        arch=spec.arch,
     )
-    output_dir = args.output_dir or str(RUNS_DIR / f"llava_{settings.mode}")
-    print(f"settings.mode: {settings.mode}, output_dir: {output_dir}")
+    output_dir = args.output_dir or str(RUNS_DIR / f"{spec.output_prefix}_{settings.mode}")
+    print(f"arch: {spec.arch}, settings.mode: {settings.mode}, output_dir: {output_dir}")
 
     start = time.time()
     processor = AutoProcessor.from_pretrained(args.checkpoint)
-    model = LlavaForConditionalGeneration.from_pretrained(
+    model = spec.model_class().from_pretrained(
         args.checkpoint, torch_dtype=torch.float16, device_map=args.device
     )
-    images = load_parquet_images(args.calib_parquet, args.image_column, args.calibration_samples)
+    spec.pad_model(model)
+    if settings.quantize_vision and settings.quantize_mm_proj and settings.quantize_language:
+        layer_count = len(
+            selected_linear_names(
+                model,
+                block_size=settings.block_size,
+                quantize_vision=True,
+                quantize_mm_proj=True,
+                quantize_language=True,
+                spec=spec,
+            )
+        )
+        if layer_count != spec.expected_layers:
+            raise RuntimeError(f"{spec.arch}: selected {layer_count} linears, expected {spec.expected_layers}")
+    images = [
+        spec.prepare_image(image)
+        for image in load_parquet_images(args.calib_parquet, args.image_column, args.calibration_samples)
+    ]
     print(f"Loaded {len(images)} calibration images from {args.calib_parquet}", flush=True)
 
     artifact, report = run_calibration(model, processor, images, settings)

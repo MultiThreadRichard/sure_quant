@@ -6,7 +6,7 @@ from ops.block_ops import blockify
 from component.calibrate import CalibrationSettings, LayerSearch, _export_layer
 from component.grid import Trial
 from component.int4 import unpack_signed_int4
-from component.qlinear import W4A16Linear
+from component.qlinear import SureQlinear
 from component.rotation import make_quantizer, weight_int4_codes
 
 IN, OUT = 256, 384
@@ -100,7 +100,7 @@ def _repo_reference(x, weight, bias, act_q, weight_q):
 def test_w4a16_linear_matches_repo_fake_quant_reference(gpu, leading):
     weight, bias, act_q, weight_q = _layer()
     state = _export(weight, act_q, weight_q, gpu)
-    layer = W4A16Linear(state, bias, device=gpu)
+    layer = SureQlinear(state, bias, device=gpu)
 
     torch.manual_seed(3)
     x = torch.randn(*leading, IN, dtype=torch.float16)

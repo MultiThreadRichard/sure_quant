@@ -15,14 +15,14 @@ import torch  # noqa: E402
 from torch.profiler import ProfilerActivity, profile  # noqa: E402
 
 from component.data import load_image_files, make_prompt  # noqa: E402
-from component.decode import generate_graphed  # noqa: E402
-from component.inference import load_quantized_llava  # noqa: E402
+from component.decode import generate_graphed_llava  # noqa: E402
+from component.inference import load_quantized_model  # noqa: E402
 from component.paths import DEFAULT_INFERENCE_IMAGES, DEFAULT_INFERENCE_PROMPT  # noqa: E402
 
 
 def kernel_table(model, inputs, n_tokens: int, eos: int) -> dict[str, tuple[float, int]]:
     with profile(activities=[ProfilerActivity.CUDA]) as prof:
-        generate_graphed(model, inputs, max_new_tokens=n_tokens, eos_token_id=eos, suppress_eos=True, use_graph=False)
+        generate_graphed_llava(model, inputs, max_new_tokens=n_tokens, eos_token_id=eos, suppress_eos=True, use_graph=False)
         torch.cuda.synchronize()
     table: dict[str, tuple[float, int]] = {}
     for event in prof.key_averages():
@@ -40,7 +40,7 @@ def main() -> None:
     parser.add_argument("--top", type=int, default=25)
     args = parser.parse_args()
 
-    model, processor = load_quantized_llava(
+    model, processor = load_quantized_model(
         args.w4a16_dir,
         device=args.device,
         fuse_shared_inputs=args.fuse_shared_inputs,
@@ -50,7 +50,7 @@ def main() -> None:
     inputs = processor(images=image, text=make_prompt(processor, DEFAULT_INFERENCE_PROMPT), return_tensors="pt").to(args.device)
     eos = processor.tokenizer.eos_token_id
     with torch.inference_mode():
-        generate_graphed(model, inputs, max_new_tokens=4, eos_token_id=eos, suppress_eos=True, use_graph=False)
+        generate_graphed_llava(model, inputs, max_new_tokens=4, eos_token_id=eos, suppress_eos=True, use_graph=False)
         prefill = kernel_table(model, inputs, 1, eos)
         full = kernel_table(model, inputs, 33, eos)
 

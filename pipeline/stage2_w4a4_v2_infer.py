@@ -13,7 +13,7 @@ if str(PIPELINE_ROOT) not in sys.path:
     sys.path.insert(0, str(PIPELINE_ROOT))
 
 from component.data import load_image_files, make_prompt, model_input_device  # noqa: E402
-from component.decode import generate_graphed  # noqa: E402
+from component.decode import generate_graphed_llava  # noqa: E402
 from component.paths import DEFAULT_INFERENCE_IMAGES, RUNS_DIR  # noqa: E402
 from component.w4a4_calibrate import load_w4a4_v2  # noqa: E402
 from component.w4a4_int_inference import load_w4a4_int_llava  # noqa: E402
@@ -27,7 +27,7 @@ def generate_answers_graphed(model, processor, images, *, prompt: str, max_new_t
     for image in images:
         inputs = processor(images=image, text=prompt_text, return_tensors="pt").to(device)
         inputs = {**inputs, "pixel_values": inputs["pixel_values"].to(model.dtype)}
-        new_tokens = generate_graphed(
+        new_tokens = generate_graphed_llava(
             model, inputs, max_new_tokens=max_new_tokens, eos_token_id=eos, suppress_eos=False
         )
         text = processor.batch_decode(new_tokens, skip_special_tokens=True, clean_up_tokenization_spaces=True)[0]

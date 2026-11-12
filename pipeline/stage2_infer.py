@@ -1,4 +1,4 @@
-"""Stage 2: load a quantized LLaVA artifact (w4a4 or w4a16) and answer prompts through the opt2 SM120 kernels."""
+"""Stage 2: load a quantized artifact (LLaVA or Qwen2.5-VL, w4a4 or w4a16) and answer prompts through the opt2 SM120 kernels."""
 
 from __future__ import annotations
 
@@ -13,7 +13,9 @@ if str(PIPELINE_ROOT) not in sys.path:
     sys.path.insert(0, str(PIPELINE_ROOT))
 
 from component.data import load_image_files  # noqa: E402
-from component.inference import generate_answers, load_quantized_llava, model_mode  # noqa: E402
+from component.cuda_ext import warm_up  # noqa: E402
+from component.inference import generate_answers, load_quantized_model, model_mode  # noqa: E402
+from component.model_spec import ARCH_CHOICES, resolve_spec  # noqa: E402
 from component.paths import (  # noqa: E402
     DEFAULT_INFERENCE_IMAGES,
     DEFAULT_INFERENCE_PROMPT,
@@ -24,6 +26,12 @@ from component.paths import (  # noqa: E402
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir", default=str(RUNS_DIR / "llava_w4a16"))
+    parser.add_argument(
+        "--arch",
+        choices=ARCH_CHOICES,
+        default="auto",
+        help="auto reads model_type from the model dir; an explicit value must match it",
+    )
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--images", nargs="+", default=[str(p) for p in DEFAULT_INFERENCE_IMAGES])
     # parser.add_argument("--prompt", default=DEFAULT_INFERENCE_PROMPT)
@@ -35,11 +43,20 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = build_parser().parse_args()
+    spec = resolve_spec(args.arch, args.model_dir)
     start = time.time()
-    model, processor = load_quantized_llava(args.model_dir, device=args.device)
-    print(f"Loaded {model_mode(model)} model from {args.model_dir} in {time.time() - start:.1f}s", flush=True)
+    model, processor = load_quantized_model(args.model_dir, device=args.device)
+    print(
+        f"Loaded {spec.arch} {model_mode(model)} model from {args.model_dir} in {time.time() - start:.1f}s",
+        flush=True,
+    )
+    print(model)
 
-    images = load_image_files(args.images)
+    start = time.time()
+    warm_up()
+    print(f"Kernels ready in {time.time() - start:.1f}s", flush=True)
+
+    images = [spec.prepare_image(image) for image in load_image_files(args.images)]
     start = time.time()
     answers = generate_answers(
         model, processor, images, prompt=args.prompt, max_new_tokens=args.max_new_tokens

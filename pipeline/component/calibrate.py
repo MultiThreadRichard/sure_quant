@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import torch
+import transformers
 from torch import nn
 
 from config.default_config import SureQuantConfig
@@ -18,6 +19,7 @@ from .artifact import FORMAT, VERSION
 from .data import collect_linear_inputs, make_prompt, selected_linear_names, split_train_validation
 from .grid import Trial, expand_grid, select_global, select_per_layer
 from .int4 import pack_signed_int4
+from .model_spec import get_spec
 from .paths import DEFAULT_PROMPT
 from .rotation import kernel_rotation_params, make_quantizer, weight_int4_codes
 
@@ -44,8 +46,10 @@ class CalibrationSettings:
     quantize_weight: bool = True
     quantize_activation: bool = True
     activation_clip_grid: list[float] = field(default_factory=lambda: list(ACTIVATION_CLIP_GRID))
+    arch: str = "llava"
 
     def __post_init__(self) -> None:
+        get_spec(self.arch)
         if self.selection not in ("per_layer", "global"):
             raise ValueError(f"selection must be per_layer or global, got {self.selection}")
         if not self.activation_clip_grid or any(not 0.0 < c <= 1.0 for c in self.activation_clip_grid):
@@ -102,11 +106,16 @@ def _quiet_calibrate(quantizer: nn.Module, values: torch.Tensor, cfg: SureQuantC
 
 
 @torch.no_grad()
-def _reconstruction_mse(quantizer: nn.Module, values: torch.Tensor, batch_size: int) -> float:
+def _reconstruction_mse(
+    quantizer: nn.Module, values: torch.Tensor, batch_size: int, mask: torch.Tensor | None = None
+) -> float:
     total, count = 0.0, 0
     for start in range(0, len(values), batch_size):
-        out = quantizer(values[start : start + batch_size])
-        difference = out["x_blk"] - out["x_hat_blk"]
+        rows = slice(start, start + batch_size)
+        out = quantizer(values[rows])
+        difference = (out["x_blk"] - out["x_hat_blk"]).reshape(len(values[rows]), -1)
+        if mask is not None:
+            difference = difference[mask[rows]]
         total += float(difference.square().sum())
         count += difference.numel()
     return total / count
@@ -135,6 +144,7 @@ def search_layer(
     name: str,
     layer_index: int,
     weight: torch.Tensor,
+    weight_mask: torch.Tensor | None,
     act_train: torch.Tensor | None,
     act_val: torch.Tensor | None,
     trials: list[Trial],
@@ -144,7 +154,8 @@ def search_layer(
 
     Activations are fit for every trial at its grid clip, then the best of those trials is re-fit at each
     activation_clip_grid value. The weight calibration reseeds before each trial, so its result does not
-    depend on whether the activation search ran first.
+    depend on whether the activation search ran first. weight_mask [in, out] marks entries that count
+    toward the weight MSE (padded entries are excluded); None counts all entries.
     """
     device = torch.device(settings.device)
     out_features, in_features = weight.shape
@@ -153,6 +164,8 @@ def search_layer(
     torch.manual_seed(settings.seed + 2 * layer_index + 1)
     weight_init = make_quantizer(out_features, settings.quantizer_spec(1.0)).state_dict()
     weight_t = weight.detach().float().T.contiguous().to(device)
+    if weight_mask is not None:
+        weight_mask = weight_mask.to(device)
 
     search = LayerSearch(name=name, in_features=in_features, out_features=out_features)
     act_init = None
@@ -172,7 +185,9 @@ def search_layer(
         weight_q.to(device)
         torch.manual_seed(settings.seed + 2 * layer_index + 1)
         _quiet_calibrate(weight_q, weight_t, cfg)
-        search.weight_mse.append(_reconstruction_mse(weight_q, weight_t, cfg.calibration_batch_size))
+        search.weight_mse.append(
+            _reconstruction_mse(weight_q, weight_t, cfg.calibration_batch_size, weight_mask)
+        )
         search.weight_states.append(_cpu_state(weight_q))
         del weight_q
 
@@ -229,12 +244,14 @@ def run_calibration(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return (artifact, report). The model is only read, never modified."""
     trials = expand_grid(settings.grid)
+    spec = get_spec(settings.arch)
     names = selected_linear_names(
         model,
         block_size=settings.block_size,
         quantize_vision=settings.quantize_vision,
         quantize_mm_proj=settings.quantize_mm_proj,
         quantize_language=settings.quantize_language,
+        spec=spec,
     )
     if not names:
         raise RuntimeError("No linear layer is eligible for W4A16 quantization")
@@ -259,8 +276,11 @@ def run_calibration(
             act_train, act_val = split_train_validation(
                 activations.pop(name), settings.validation_fraction, settings.seed + index
             )
+        weight_mask = spec.real_entry_mask(name, linear.in_features, linear.out_features)
         print(f"[{index + 1}/{len(names)}] searching {name} over {len(trials)} trials", flush=True)
-        searches[name] = search_layer(name, index, linear.weight, act_train, act_val, trials, settings)
+        searches[name] = search_layer(
+            name, index, linear.weight, weight_mask, act_train, act_val, trials, settings
+        )
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
@@ -299,6 +319,10 @@ def run_calibration(
     artifact = {
         "format": FORMAT,
         "version": VERSION,
+        "arch": spec.arch,
+        "image_size": spec.image_size,
+        "padding": spec.padding_info(),
+        "transformers_version": transformers.__version__,
         "quant": {
             "mode": settings.mode,
             "quantize_weight": settings.quantize_weight,
@@ -314,6 +338,7 @@ def run_calibration(
         "dense_state": dense_state,
     }
     report = _build_report(names, trials, searches, choices, global_index, settings)
+    report["arch"] = spec.arch
     return artifact, report
 
 

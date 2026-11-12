@@ -9,7 +9,7 @@ from component.artifact import artifact_name, load_artifact, save_artifact
 from component.calibrate import CalibrationSettings, run_calibration
 from component.data import make_prompt, selected_linear_names
 from component.grid import expand_grid, select_per_layer
-from component.inference import generate_answers, load_quantized_llava, model_mode
+from component.inference import generate_answers, load_quantized_model, model_mode
 from component.int4 import unpack_signed_int4
 from component.paths import DEFAULT_CHECKPOINT, DEFAULT_PROMPT
 from component.qlinear import W4A16_MODULES, SharedInputMember
@@ -140,7 +140,7 @@ def calibrated(request, gpu, tmp_path_factory):
 
     out_dir = tmp_path_factory.mktemp(f"{settings.mode}_{selection}") / "model"
     save_artifact(out_dir, model_config=model.config, processor=processor, artifact=artifact, report=report)
-    loaded, loaded_processor = load_quantized_llava(out_dir, device=gpu)
+    loaded, loaded_processor = load_quantized_model(out_dir, device=gpu)
     return {
         "model": model,
         "processor": processor,
@@ -254,7 +254,7 @@ def test_shared_input_fusion_matches_separate_projections(calibrated, gpu):
         pytest.skip("activation-quantized layers are never fused")
     # q/k/v in each of the 2 vision and 2 text blocks, plus gate/up in each of the 2 text blocks
     assert len(members) == 2 * 3 + 2 * 3 + 2 * 2
-    unfused, _ = load_quantized_llava(calibrated["dir"], device=gpu, fuse_shared_inputs=False)
+    unfused, _ = load_quantized_model(calibrated["dir"], device=gpu, fuse_shared_inputs=False)
     inputs = calibrated["loaded_processor"](
         images=_synthetic_images()[0], text=make_prompt(calibrated["loaded_processor"], DEFAULT_PROMPT), return_tensors="pt"
     ).to(gpu)

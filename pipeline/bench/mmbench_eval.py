@@ -4,7 +4,7 @@
 SureQuant save through ``--model-path``, ``fp16`` loads the full-precision
 checkpoint instead. A quantized save is dispatched on its artifact layout: a
 ``k128_int4_v2`` (W4A4 integer) artifact goes through ``load_w4a4_int_llava``,
-anything else through ``load_quantized_llava``. Both modes write:
+anything else through ``load_quantized_model``. Both modes write:
 
 * ``answers_<tag>.jsonl`` -- one record per (question, round), schema-compatible
   with ShareGPT4V's ``scripts/convert_mmbench_for_submission.py``.
@@ -54,7 +54,7 @@ from PIL import Image  # noqa: E402
 
 from component.artifact import _artifact_path  # noqa: E402
 from component.data import make_prompt, model_input_device  # noqa: E402
-from component.inference import load_quantized_llava, model_mode  # noqa: E402
+from component.inference import load_quantized_model, model_mode  # noqa: E402
 from component.paths import DEFAULT_CHECKPOINT  # noqa: E402
 from component.w4a4_calibrate import LAYOUT as W4A4_INT_LAYOUT  # noqa: E402
 from component.w4a4_int_inference import load_w4a4_int_llava  # noqa: E402
@@ -234,7 +234,7 @@ def load_model_and_processor(args: argparse.Namespace) -> tuple[Any, Any]:
             print("Loaded w4a4_v2 model", flush=True)
         else:
             print(f"Loading quantized model from {model_path}")
-            model, processor = load_quantized_llava(model_path, device=args.device_map, dtype=dtype)
+            model, processor = load_quantized_model(model_path, device=args.device_map, dtype=dtype)
             print(f"Loaded {model_mode(model)} model", flush=True)
     return model, processor
 
@@ -491,7 +491,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("quantized", "fp16"),
         default="quantized",
         help=(
-            "quantized grades a SureQuant artifact (w4a16 via load_quantized_llava, "
+            "quantized grades a SureQuant artifact (w4a16 via load_quantized_model, "
             "k128_int4_v2 via load_w4a4_int_llava, detected from the header); fp16 "
             "grades the full-precision HF checkpoint with plain from_pretrained. "
             "Selects the default for --model-path and --tag."
