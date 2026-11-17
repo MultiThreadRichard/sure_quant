@@ -55,6 +55,17 @@ from loss.range_loss import range_loss
 from loss.total_loss import build_total_loss
 
 
+def _select_dk_input(out: Dict[str, torch.Tensor], cfg: SureQuantConfig) -> torch.Tensor:
+    """Select the tensor that the DKoleo regulariser acts on.
+
+    ``dk_on_z_hat=True`` (default) uses the fake-quantised rotated space
+    ``z_hat``: quantisation breaks the orthogonal invariance that makes
+    ``DKoleo(z)`` a zero-gradient dead term for the Givens angles. 
+    """
+    key = "z_hat" if getattr(cfg, "dk_on_z_hat", True) else "z"
+    return out[key]
+
+
 def calibrate_rotation(
     sure_quantizer: SureQuantizer,
     sample_tensor: torch.Tensor,
@@ -110,7 +121,6 @@ def calibrate_rotation(
             x = sample_tensor[idx]
         else:
             x = sample_tensor
-        # print(f"x.shape: {x.shape}")
 
         # --- Forward pass through the full quantization pipeline ---
         # out["x_blk"]: original in block form        [B, M, g]
@@ -126,9 +136,8 @@ def calibrate_rotation(
         # Primary objective: minimise reconstruction error.
         loss_rec = reconstruction_loss(x_blk, x_hat_blk)
 
-        # Auxiliary objectives computed on the rotated (pre‑quant) space z.
-        # We regularise z because that is what the quantiser sees.
-        loss_dk = dk_loss_fn(z)          # spread vectors uniformly
+        # DKoleo acts on the fake-quantised space z_hat by default. 
+        loss_dk = dk_loss_fn(_select_dk_input(out, cfg))
         loss_bal = balance_loss(z)       # equal variance across coords
         loss_rng = range_loss(z)         # avoid extreme block scales
 
@@ -147,6 +156,7 @@ def calibrate_rotation(
             "loss_dk": float(loss_dk.detach()),
             "loss_bal": float(loss_bal.detach()),
             "loss_rng": float(loss_rng.detach()),
+            "dk_on_z_hat": bool(getattr(cfg, "dk_on_z_hat", True)),
         }
         logs.append(log_item)
 
@@ -223,7 +233,6 @@ def calibrate_llava(
         # --- Mini‑batch sampling from tensor list ---
         # Randomly select a tensor from the list, then sample from it
         x = torch.cat(tensor_list, dim=0)
-        print(f"x.shape: {x.shape}")
 
         if total_samples > cfg.calibration_batch_size:
             # Randomly select one tensor from the list
@@ -231,9 +240,6 @@ def calibrate_llava(
                 : cfg.calibration_batch_size
             ]
             x = x[idx]
-        
-        print(f"x.shape: {x.shape}")
-
 
         # --- Forward pass through the full quantization pipeline ---
         # out["x_blk"]: original in block form        [B, M, g]
@@ -249,9 +255,8 @@ def calibrate_llava(
         # Primary objective: minimise reconstruction error.
         loss_rec = reconstruction_loss(x_blk, x_hat_blk)
 
-        # Auxiliary objectives computed on the rotated (pre‑quant) space z.
-        # We regularise z because that is what the quantiser sees.
-        loss_dk = dk_loss_fn(z)          # spread vectors uniformly
+        # DKoleo acts on the fake-quantised space z_hat by default.
+        loss_dk = dk_loss_fn(_select_dk_input(out, cfg))
         loss_bal = balance_loss(z)       # equal variance across coords
         loss_rng = range_loss(z)         # avoid extreme block scales
 
@@ -271,6 +276,7 @@ def calibrate_llava(
             "loss_dk": float(loss_dk.item()),
             "loss_bal": float(loss_bal.item()),
             "loss_rng": float(loss_rng.item()),
+            "dk_on_z_hat": bool(getattr(cfg, "dk_on_z_hat", True)),
         }
         logs.append(log_item)
 

@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+from loss.dkoleo import DKoleoLoss
 from quant.fake_quant import BlockUniformQuantizer
 
 
@@ -80,6 +81,23 @@ def test_quant_ste_gradient():
     assert x.grad is not None
     # STE gives gradient of 1 everywhere
     assert torch.allclose(x.grad, torch.ones_like(x))
+
+
+def test_dkoleo_on_fake_quant_output_has_nonzero_gradient():
+    """DKoleo(z_hat) must push a non-zero gradient through the STE back to z."""
+    # Tight-but-not-collapsed cluster: noise must survive 4-bit rounding so
+    # quantised neighbours stay distinct. Exact duplicates give nn_dist == 0,
+    # whose norm backward is zero by PyTorch convention, i.e. a vacuous loss.
+    z = torch.ones(16, 2, 4)
+    z = (z + torch.randn_like(z) * 0.1).requires_grad_(True)
+    q = BlockUniformQuantizer(num_bits=4, scale_granularity="per_vector_block")
+    z_hat, _ = q(z)
+    loss = DKoleoLoss(sample_size=16)(z_hat)
+    assert loss.item() > 0
+    loss.backward()
+    assert z.grad is not None
+    assert torch.isfinite(z.grad).all()
+    assert z.grad.abs().sum() > 0
 
 
 def test_quant_1bit():

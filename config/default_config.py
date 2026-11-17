@@ -41,6 +41,10 @@ class SureQuantConfig:
     calibration_lr: float = 1e-2
     calibration_batch_size: int = 256
     dk_sample_size: int = 128
+    # Evaluate DKoleo on the fake-quantised rotated space z_hat. On the
+    # pre-quant z the term is orthogonal-invariant and carries no gradient to
+    # the Givens angles. False restores the legacy pre-quant behaviour.
+    dk_on_z_hat: bool = True
 
     # --- Stiefel (Householder parameterization) ---
     stiefel_num_reflectors: int = 8
