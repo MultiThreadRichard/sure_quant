@@ -116,7 +116,7 @@ def _worker(name: str, model_dir: Path) -> None:
     from component.data import load_image_files
     from component.inference import generate_answers, load_quantized_model, model_mode
     from component.paths import DEFAULT_INFERENCE_IMAGES
-    from component.w4a4_int_inference import load_w4a4_int_llava
+    from component.w4a4_int_inference import load_w4a4_int_model
 
     index = _physical_index()
     baseline = _smi_used_mib(index)
@@ -129,7 +129,7 @@ def _worker(name: str, model_dir: Path) -> None:
     if name == "fp16":
         model, processor = load_fp16(str(model_dir), device="cuda")
     elif int_artifact:
-        model, processor = load_w4a4_int_llava(model_dir, device="cuda")
+        model, processor = load_w4a4_int_model(model_dir, device="cuda")
     else:
         model, processor = load_quantized_model(model_dir, device="cuda")
     torch.cuda.synchronize()

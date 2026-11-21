@@ -30,9 +30,9 @@ from component.paths import DEFAULT_CHECKPOINT, DEFAULT_INFERENCE_IMAGES, RUNS_D
 
 def load(variant: str, model_dir: str):
     if variant == "w4a4_int":
-        from component.w4a4_int_inference import load_w4a4_int_llava
+        from component.w4a4_int_inference import load_w4a4_int_model
 
-        return load_w4a4_int_llava(model_dir, device="cuda")
+        return load_w4a4_int_model(model_dir, device="cuda")
     from transformers import AutoProcessor, LlavaForConditionalGeneration
 
     processor = AutoProcessor.from_pretrained(str(DEFAULT_CHECKPOINT))

@@ -10,7 +10,7 @@
 
 - conda 环境只使用 `vlm_lab`（`/opt/conda/envs/vlm_lab`，transformers 4.57.6，torch 2.9.0+cu128）。不升级、不修改其他环境（包括 mquant）。
 - 新增和修改的代码只位于 `/home/ecnu01/workspace/sure_quant/pipeline` 目录内。唯一例外：新的 CUDA 算子只能以**新文件**的形式新增到 `/home/ecnu01/workspace/sure_quant/cuda_op/opt2`，不修改该目录下已有文件。
-- 所有开发与测试在 `CUDA_VISIBLE_DEVICES=3` 下执行，该设备为 RTX 6000D（sm_120，CUDA 12.9）。
+- 所有开发、测试与后续实验在 `CUDA_VISIBLE_DEVICES=2` 下执行，该设备为 RTX 6000D（sm_120，CUDA 12.9）。
 - 日志输出目录：`/home/ecnu01/workspace/sure_quant/pipeline/runs/dev/qwen`。例外：LLaVA 重跑的日志保留在 `runs/dev/w4a16_v2/`，已有日志不迁移。
 
 ---
@@ -376,3 +376,58 @@
 | 全量校准 | 默认网格（24 trial/层，128 样本，W4A16，`CUDA_VISIBLE_DEVICES=3`，后台运行），输出 `runs/qwen25vl_w4a16` | 完成：选中 358 层，耗时 15541 s，退出码 0；产物头部 `sure_v1` / `arch=qwen25vl` / `image_size=448` / `transformers_version=4.57.6`；平均权重 MSE 3.937e-6 | `runs/dev/qwen/stage1_calib_qwen25vl_w4a16_full.log` |
 
 V3 的对比只说明量化模型输出可用，不构成精度结论。精度评估见 V4（未做）。
+
+## 9. Qwen2.5-VL-7B-Instruct W4A4 校准量化与推理
+
+本节记录 w4a4_v2 整数路径（layout `k128_int4_v2`）对 Qwen2.5-VL 的扩展。约束与 W4A16 相同：不新增 CUDA 算子，不改动 LLaVA 的产出与加载行为。
+
+### 9.1 改动
+
+| 文件 | 改动 |
+|---|---|
+| `component/w4a4_calibrate.py` | `run_calibration_k` 通过 `get_spec(settings.arch)` 选层；产物头部与报告增加 `arch`、`image_size`、`padding`、`transformers_version` |
+| `component/w4a4_int_inference.py` | `load_w4a4_int_llava` 改名为 `load_w4a4_int_model`；按 `spec_for_model_dir` 选模型类，并用 `_check_artifact_matches` 校验架构与补零 |
+| `stage1_w4a4_v2_calibrate.py` | 新增 `--arch {auto,llava,qwen25vl}`；补零用 `spec.pad_model`；断言选中层数等于 `spec.expected_layers`（Qwen 358，LLaVA 370）；输出目录默认 `runs/<arch>_w4a4_v2` |
+| `stage2_w4a4_v2_infer.py` | 新增 `--arch`；图像预处理用 `spec.prepare_image`；`--decode graph` 按架构分派 `generate_graphed_llava` / `generate_graphed_qwen25vl` |
+| 调用方（`infer_full_qt.py`、`bench/`、`tests/`） | 函数改名同步更新 |
+| `tests/test_qwen_w4a4_pipeline.py`（新增） | 真实权重：产物头部与补零后形状；补零 gate 输出通道全为 0；前向与 8 token 生成 |
+
+W4A4 路径不需要 W4A16 中的权重 MSE 掩码。旋转沿 K 维进行，补零的 gate/up 行权重为 0，对应输出通道在旋转后恒为 0；down 的补零列在正交旋转下与补零的输入一致。因此补零后的校准只需要保证补零行为 0，测试中直接断言 `y[..., 3420:] == 0`。
+
+旧 LLaVA 产物没有 `transformers_version` 字段，加载时跳过版本校验；层名与当前 transformers 不匹配的问题见 9.4 节。
+
+### 9.2 测试
+
+| 项目 | 内容 | 结果 | 日志 |
+|---|---|---|---|
+| Qwen 集成测试 | 5 个选中层（block 0 的 qkv、proj、gate、up、down）的单 trial 校准；产物头部、补零形状、补零 gate 输出为 0、前向与生成 | 首次运行 1 个失败（层名前缀 `visual.` 应为 `model.visual.`，测试常量错误，已修正）；修正后 3 passed | `runs/dev/qwen/w4a4_v2_tests.log`、`runs/dev/qwen/w4a4_v2_qwen_test_rerun.log` |
+| 已有 w4a4 与 qwen 回归 | `test_qwen_linear_selection`、`test_qwen_padding_kernel`、`test_w4a4_k_export`、`test_w4a4_int_linear` 等 | 与 Qwen 集成测试同批运行，批内 16 passed | `runs/dev/qwen/w4a4_v2_tests.log` |
+| `test_w4a4_scale_fp16` | 依赖 `runs/llava_w4a4_v2_asym_02` | 2 errors，见 9.4 节，与本次改动无关 | `runs/dev/qwen/w4a4_v2_tests.log` |
+
+### 9.3 CLI 冒烟与全量校准
+
+冒烟（单 trial，`--calibration-samples 4`，`--calibration-steps 20`，`--activation-clip-grid 0.9`，`--layer-limit 3`）：
+
+- stage1：产物头部正确，平均输出相对 MSE 0.00369，最大 0.00611。
+- stage2：`--decode generate` 与 `--decode graph` 在 2 张图上输出的文本完全一致（16 token）。冒烟产物已删除。
+- LLaVA 回归：`stage2 --model-dir runs/llava_w4a4_v2` 无法加载，见 9.4 节。
+
+全量校准（`CUDA_VISIBLE_DEVICES=3`，后台运行）：
+
+```
+CUDA_VISIBLE_DEVICES=3 python stage1_w4a4_v2_calibrate.py --arch qwen25vl \
+  --calibration-lr 0.001,0.005 --lambda-rec-grid 1,2 \
+  --lambda-dk-grid 0.8,1.2,1.5 --lambda-bal-grid 0,0.1 \
+  --output-dir runs/qwen25vl_w4a4_v2 \
+  > runs/dev/qwen/stage1_calib_qwen25vl_w4a4_v2_full.log
+```
+
+网格为 24 trial/层，与 LLaVA 的 `runs/llava_w4a4_v2` 报告一致（steps 200，rec 1/2，dk 0.8/1.2/1.5，bal 0/0.1，lr 0.001/0.005，clip 0.9）。脚本默认值是单 trial，因此需要显式传入网格，才能与 LLaVA 结果比较。
+
+全量校准结果：进行中，完成后补充。
+
+### 9.4 已知问题
+
+- `runs/llava_w4a4_v2` 与 `runs/llava_w4a4_v2_asym_02` 是 transformers 4.52 之前生成的，层名为 `language_model.model.layers.*`。transformers 4.57.6 的模块树为 `model.language_model.layers.*`，因此 `load_w4a4_int_model` 在 `_replace_module` 处失败（`LlamaModel has no attribute 'model'`）。`stage2_w4a4_v2_infer.py --model-dir runs/llava_w4a4_v2` 与 `test_w4a4_scale_fp16` 都复现了该错误。该问题在本次改动前已存在（加载函数的模型构造与 `_replace_module` 与 HEAD 相同），未在本次修复。
+- 修复方向：加载 LLaVA 旧产物时做层名重映射，或用当前版本重新校准 LLaVA 产物。
+- Qwen 产物不受影响，层名与 4.57.6 一致。

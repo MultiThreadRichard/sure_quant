@@ -36,7 +36,7 @@ from component.paths import (  # noqa: E402
     RUNS_DIR,
 )
 from component.w4a4_calibrate import LAYOUT as W4A4_INT_LAYOUT  # noqa: E402
-from component.w4a4_int_inference import load_w4a4_int_llava  # noqa: E402
+from component.w4a4_int_inference import load_w4a4_int_model  # noqa: E402
 
 MODEL_CHOICES = ("fp16", "w4a16", "w4a4")
 DECODE_MODES = ("generate", "graph")
@@ -107,7 +107,7 @@ def load_variant(name: str, args):
         return "w4a16", spec, model, processor
     spec = spec_for_model_dir(args.w4a4_dir)
     if is_w4a4_int_artifact(args.w4a4_dir):
-        model, processor = load_w4a4_int_llava(args.w4a4_dir, device=args.device, fuse_norms=args.fuse_norms)
+        model, processor = load_w4a4_int_model(args.w4a4_dir, device=args.device, fuse_norms=args.fuse_norms)
         return "w4a4_v2", spec, model, processor
     model, processor = load_quantized_model(
         args.w4a4_dir,

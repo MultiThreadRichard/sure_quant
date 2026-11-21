@@ -29,7 +29,7 @@ from component import w4a4_int_ref as ref  # noqa: E402
 from component.cuda_ext import _load  # noqa: E402
 from component.data import load_image_files, make_prompt  # noqa: E402
 from component.paths import BUILD_DIR, DEFAULT_INFERENCE_IMAGES, DEFAULT_PROMPT, REPO_ROOT, RUNS_DIR  # noqa: E402
-from component.w4a4_int_inference import load_w4a4_int_llava  # noqa: E402
+from component.w4a4_int_inference import load_w4a4_int_model  # noqa: E402
 from component.w4a4_int_linear import W4A4IntLinear  # noqa: E402
 
 MODEL_DIR = RUNS_DIR / "llava_w4a4_v2_asym_02"
@@ -91,7 +91,7 @@ def ext16(gpu):
 
 @pytest.fixture(scope="module")
 def layers(gpu):
-    model, processor = load_w4a4_int_llava(MODEL_DIR, device=gpu)
+    model, processor = load_w4a4_int_model(MODEL_DIR, device=gpu)
     names = [n for n, m in model.named_modules() if isinstance(m, W4A4IntLinear)]
 
     def first(pred):

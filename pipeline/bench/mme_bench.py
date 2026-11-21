@@ -21,7 +21,7 @@ from component.data import model_input_device  # noqa: E402
 from component.inference import load_quantized_model  # noqa: E402
 from component.paths import HOME, RUNS_DIR  # noqa: E402
 from component.w4a4_calibrate import LAYOUT as W4A4_INT_LAYOUT  # noqa: E402
-from component.w4a4_int_inference import load_w4a4_int_llava  # noqa: E402
+from component.w4a4_int_inference import load_w4a4_int_model  # noqa: E402
 
 MME_DATA_DIR = HOME / "workspace" / "data" / "MME" / "data"
 MME_DATA_FILES = (
@@ -37,7 +37,7 @@ DEFAULT_OUTPUT_DIR = PIPELINE_ROOT / "runs" / "bench" / "mme_v2"
 def load_model(model_dir: Path, device: str):
     header = torch.load(_artifact_path(model_dir), map_location="cpu", weights_only=True, mmap=True)
     if header.get("quant", {}).get("layout") == W4A4_INT_LAYOUT:
-        return load_w4a4_int_llava(model_dir, device=device)
+        return load_w4a4_int_model(model_dir, device=device)
     return load_quantized_model(model_dir, device=device)
 
 

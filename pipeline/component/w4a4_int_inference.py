@@ -1,4 +1,4 @@
-"""Rebuild the stock LLaVA model and swap in the integer W4A4 linears from a k128_int4_v2 artifact."""
+"""Rebuild the stock HF model for the artifact's arch and swap in the integer W4A4 linears from a k128_int4_v2 artifact."""
 
 from __future__ import annotations
 
@@ -8,12 +8,13 @@ import torch
 from torch import nn
 
 from .fused_ops import fuse_rmsnorm
-from .inference import _replace_module
+from .inference import _check_artifact_matches, _replace_module
+from .model_spec import spec_for_model_dir
 from .w4a4_calibrate import load_w4a4_v2
 from .w4a4_int_linear import W4A4IntLinear
 
 
-def load_w4a4_int_llava(
+def load_w4a4_int_model(
     model_dir: str | Path,
     *,
     device: str = "cuda",
@@ -21,17 +22,19 @@ def load_w4a4_int_llava(
     fuse_norms: bool = True,
 ):
     from accelerate import init_empty_weights
-    from transformers import AutoProcessor, LlavaConfig, LlavaForConditionalGeneration
+    from transformers import AutoConfig, AutoProcessor
     from transformers.modeling_utils import no_init_weights
 
     model_dir = Path(model_dir)
-    config = LlavaConfig.from_pretrained(model_dir)
+    spec = spec_for_model_dir(model_dir)
+    config = AutoConfig.from_pretrained(model_dir)
     artifact = load_w4a4_v2(model_dir)
+    _check_artifact_matches(artifact, spec, config)
     layers = artifact["layers"]
     dense = artifact["dense_state"]
 
     with torch.device(device), no_init_weights(), init_empty_weights(include_buffers=False):
-        model = LlavaForConditionalGeneration._from_config(config, torch_dtype=dtype)
+        model = spec.model_class()._from_config(config, torch_dtype=dtype)
 
     for name, state in layers.items():
         bias_key = f"{name}.bias"

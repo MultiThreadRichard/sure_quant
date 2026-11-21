@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 import torch
+import transformers
 from torch import nn
 from torch.optim import Adam
 
@@ -24,6 +25,7 @@ from .artifact import FORMAT, VERSION, load_artifact
 from .calibrate import CalibrationSettings, _cpu_state, _quiet_calibrate, _reconstruction_mse
 from .data import collect_linear_inputs_uniform, make_prompt, selected_linear_names, split_train_validation
 from .grid import Trial, expand_grid
+from .model_spec import get_spec
 from .rotation import kernel_rotation_params, make_quantizer
 from .w4a4_int_ops import theta_to_ang
 
@@ -298,6 +300,7 @@ def run_calibration_k(
         raise ValueError("the integer W4A4 artifact is W4A4 only")
     if weight_quant not in WEIGHT_QUANTS:
         raise ValueError(f"weight_quant must be one of {WEIGHT_QUANTS}, got {weight_quant}")
+    spec = get_spec(settings.arch)
     trials = expand_grid(settings.grid)
     names = selected_linear_names(
         model,
@@ -305,6 +308,7 @@ def run_calibration_k(
         quantize_vision=settings.quantize_vision,
         quantize_mm_proj=settings.quantize_mm_proj,
         quantize_language=settings.quantize_language,
+        spec=spec,
     )
     if layer_limit is not None:
         names = names[:layer_limit]
@@ -347,6 +351,10 @@ def run_calibration_k(
     artifact = {
         "format": FORMAT,
         "version": VERSION,
+        "arch": spec.arch,
+        "image_size": spec.image_size,
+        "padding": spec.padding_info(),
+        "transformers_version": transformers.__version__,
         "quant": {
             "mode": settings.mode,
             "layout": LAYOUT,
@@ -369,6 +377,7 @@ def run_calibration_k(
     errors = [layer["output_rel_mse"] for layer in layers.values()]
     report = {
         "mode": settings.mode,
+        "arch": spec.arch,
         "layout": LAYOUT,
         "rotation_objective": rotation_objective,
         "weight_quant": weight_quant,
