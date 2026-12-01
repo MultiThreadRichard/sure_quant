@@ -52,6 +52,7 @@ import torch
 
 from component.data import model_input_device
 from component.inference import load_quantized_model, model_mode
+from component.eval_loader import load_eval_quantized
 from llava_quant.llava_wa.utils import (
     compute_step_cos_pcc,
     compute_step_kl,
@@ -261,10 +262,12 @@ def load_models(args: argparse.Namespace):
         raise FileNotFoundError(f"Not a HF model directory (no config.json): {model_path}")
 
     print(f"[load] quantized model from {model_path}")
-    quant_model, processor = load_quantized_model(
-        model_path, device=args.device_map, dtype=dtype
-    )
-    print(f"[load] loaded {model_mode(quant_model)} model", flush=True)
+    quant_model, processor, quant_label = load_eval_quantized(model_path, args.device_map, dtype)
+    if quant_label is None:
+        print(f"[load] loaded {model_mode(quant_model)} model", flush=True)
+    else:
+        print(f"[load] loaded {quant_label} model", flush=True)
+        args.quant_label = args.quant_label or quant_label
 
     fp16_model = None
     if not args.skip_baseline:

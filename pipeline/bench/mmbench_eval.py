@@ -58,6 +58,10 @@ from component.inference import load_quantized_model, model_mode  # noqa: E402
 from component.paths import DEFAULT_CHECKPOINT  # noqa: E402
 from component.w4a4_calibrate import LAYOUT as W4A4_INT_LAYOUT  # noqa: E402
 from component.w4a4_int_inference import load_w4a4_int_model  # noqa: E402
+from component.lowbit_calibrate import LOWBIT_FORMAT  # noqa: E402
+from component.lowbit_k128 import LAYOUT as K128_LAYOUT, is_k128_lowbit_dir, load_k128_lowbit_model  # noqa: E402
+from component.lowbit_inference import is_lowbit_dir, load_lowbit_model  # noqa: E402
+from component.model_spec import spec_for_model_dir  # noqa: E402
 
 
 
@@ -192,12 +196,21 @@ def resolve_model_source(args: argparse.Namespace) -> None:
     args.model_path = str(Path(args.model_path).expanduser())
     args.quant_layout = None
     if args.model_type == "quantized":
-        args.quant_layout = artifact_layout(Path(args.model_path))
+        if is_k128_lowbit_dir(args.model_path):
+            args.quant_layout = K128_LAYOUT
+        elif is_lowbit_dir(args.model_path):
+            args.quant_layout = LOWBIT_FORMAT
+        else:
+            args.quant_layout = artifact_layout(Path(args.model_path))
     if not args.tag:
         if args.model_type == "fp16":
             args.tag = "fp16"
         elif args.quant_layout == W4A4_INT_LAYOUT:
             args.tag = "surequant_w4a4_v2"
+        elif args.quant_layout == K128_LAYOUT:
+            args.tag = "lowbit_k128"
+        elif args.quant_layout == LOWBIT_FORMAT:
+            args.tag = "lowbit"
         else:
             args.tag = "surequant_w4a16"
     print(
@@ -228,7 +241,18 @@ def load_model_and_processor(args: argparse.Namespace) -> tuple[Any, Any]:
         model.eval()
         processor = AutoProcessor.from_pretrained(model_path)
     else:
-        if args.quant_layout == W4A4_INT_LAYOUT:
+        if args.quant_layout == K128_LAYOUT:
+            print(f"Loading k128 low-bit ({K128_LAYOUT}) model from {model_path}")
+            model, processor = load_k128_lowbit_model(model_path, device=args.device_map, dtype=dtype)
+            args.prepare_image = spec_for_model_dir(model_path).prepare_image
+            print("Loaded k128 low-bit model", flush=True)
+        elif args.quant_layout == LOWBIT_FORMAT:
+            print(f"Loading low-bit ({LOWBIT_FORMAT}) model from {model_path}")
+            model, processor = load_lowbit_model(model_path, device=args.device_map, dtype=dtype)
+            # Qwen2.5-VL is calibrated on fixed 448x448 inputs; LLaVA's prepare_image is a no-op.
+            args.prepare_image = spec_for_model_dir(model_path).prepare_image
+            print("Loaded low-bit model", flush=True)
+        elif args.quant_layout == W4A4_INT_LAYOUT:
             print(f"Loading w4a4_v2 ({W4A4_INT_LAYOUT}) model from {model_path}")
             model, processor = load_w4a4_int_model(model_path, device=args.device_map, dtype=dtype)
             print("Loaded w4a4_v2 model", flush=True)
@@ -312,6 +336,8 @@ def run_eval(args: argparse.Namespace) -> dict[str, Any]:
                 continue
             valid_letters = "".join(ALL_OPTIONS[: len(options)])
             image = load_image_from_base64(row["image"])
+            if getattr(args, "prepare_image", None) is not None:
+                image = args.prepare_image(image)
             answer_key = row["answer"]
             has_answer = not is_none(answer_key)
             if has_answer:

@@ -8,10 +8,16 @@ import torch
 from torch import nn
 
 from .fused_ops import fuse_rmsnorm
+from .fused_ops_qwen import fuse_qwen_rmsnorm
 from .inference import _check_artifact_matches, _replace_module
 from .model_spec import spec_for_model_dir
 from .w4a4_calibrate import load_w4a4_v2
 from .w4a4_int_linear import W4A4IntLinear
+from .w4a4_qwen_linear import W4A4QwenLinear
+
+# Fused act-quant + GEMV decode path for Qwen2.5-VL. Measured slower than the two-step path (about 10 ms vs
+# 5.4 ms per token for the same linears), so it stays off; see pipeline/doc/exp_op_qwen.md section 7.10.
+FUSED_QWEN_DECODE = False
 
 
 def load_w4a4_int_model(
@@ -36,10 +42,11 @@ def load_w4a4_int_model(
     with torch.device(device), no_init_weights(), init_empty_weights(include_buffers=False):
         model = spec.model_class()._from_config(config, torch_dtype=dtype)
 
+    linear_cls = W4A4QwenLinear if (spec.arch == "qwen25vl" and FUSED_QWEN_DECODE) else W4A4IntLinear
     for name, state in layers.items():
         bias_key = f"{name}.bias"
         bias = dense[bias_key] if bias_key in dense else None
-        _replace_module(model, name, W4A4IntLinear(state, bias, device=device, dtype=dtype))
+        _replace_module(model, name, linear_cls(state, bias, device=device, dtype=dtype))
 
     bias_keys = {f"{name}.bias" for name in layers}
     to_load = {key: value.to(device) for key, value in dense.items() if key not in bias_keys}
@@ -52,7 +59,10 @@ def load_w4a4_int_model(
         raise RuntimeError(f"Model keys without a stored tensor: {uncovered[:5]}")
 
     if fuse_norms:
-        fuse_rmsnorm(model)
+        if spec.arch == "qwen25vl":
+            fuse_qwen_rmsnorm(model)
+        else:
+            fuse_rmsnorm(model)
     model.eval()
     processor = AutoProcessor.from_pretrained(model_dir)
     return model, processor

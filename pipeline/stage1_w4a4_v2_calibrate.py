@@ -19,6 +19,8 @@ from component.data import load_parquet_images, selected_linear_names  # noqa: E
 from component.model_spec import ARCH_CHOICES, resolve_spec  # noqa: E402
 from component.paths import DEFAULT_CALIBRATION_PARQUET, DEFAULT_CHECKPOINT, RUNS_DIR  # noqa: E402
 from component.w4a4_calibrate import OBJECTIVES, TRAIN_WEIGHT_CLIP, WEIGHT_QUANTS, run_calibration_k  # noqa: E402
+from component.lowbit_k128 import ARTIFACT_FILE, FORMAT_BITS, mode_name  # noqa: E402
+from component.lowbit_k128_calibrate import run_k128_calibration  # noqa: E402
 
 
 def _float_grid(value: str) -> list[float]:
@@ -82,6 +84,13 @@ def build_parser() -> argparse.ArgumentParser:
                              "activation: fit theta to activation reconstruction (previous objective)")
     parser.add_argument("--train-weight-clip", type=float, default=TRAIN_WEIGHT_CLIP,
                         help="weight clip used inside the rotation fit; the exported weight clip is still searched")
+    parser.add_argument(
+        "--fmt",
+        choices=("int4", *FORMAT_BITS),
+        default="int4",
+        help="int4: the existing integer W4A4 v2 artifact (unchanged). int8, mxfp8, mxfp4, nvfp4: the same "
+             "W4A4 v2 search with that element quantizer, saved as k128_lowbit_v2 under runs/checkpoint.",
+    )
     parser.add_argument("--weight-quant", choices=WEIGHT_QUANTS, default="sym",
                         help="sym: symmetric int4 weights; asym: int4 weights with a per-block zero point")
     return parser
@@ -117,7 +126,12 @@ def main() -> None:
         activation_clip_grid=args.activation_clip_grid,
         arch=spec.arch,
     )
-    output_dir = args.output_dir or str(RUNS_DIR / f"{spec.output_prefix}_w4a4_v2")
+    if args.fmt == "int4":
+        output_dir = args.output_dir or str(RUNS_DIR / f"{spec.output_prefix}_w4a4_v2")
+    else:
+        output_dir = args.output_dir or str(
+            RUNS_DIR / "checkpoint" / f"{spec.output_prefix}_{args.fmt}_{mode_name(args.fmt)}"
+        )
     print(f"arch: {spec.arch}, settings.mode: {settings.mode}, output_dir: {output_dir}", flush=True)
 
     start = time.time()
@@ -144,6 +158,25 @@ def main() -> None:
         for image in load_parquet_images(args.calib_parquet, args.image_column, args.calibration_samples)
     ]
     print(f"Loaded {len(images)} calibration images from {args.calib_parquet}", flush=True)
+
+    if args.fmt != "int4":
+        if args.weight_quant != "sym":
+            raise SystemExit("the low-bit formats use symmetric weights only (weight_quant=sym)")
+        artifact, report = run_k128_calibration(
+            model, processor, images, settings, args.fmt, layer_limit=args.layer_limit
+        )
+        out = Path(output_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        model.config.save_pretrained(out)
+        processor.save_pretrained(out)
+        torch.save(artifact, out / ARTIFACT_FILE)
+        import json
+
+        (out / "calibration_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        s = report["summary"]
+        print(f"Saved {args.fmt} {mode_name(args.fmt)} artifact to {out}: layers {s['layers']}, "
+              f"mean output rel MSE {s['mean_output_rel_mse']:.6g}, elapsed {time.time() - start:.1f}s", flush=True)
+        return
 
     artifact, report = run_calibration_k(
         model, processor, images, settings,

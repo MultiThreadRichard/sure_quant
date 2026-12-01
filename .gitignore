@@ -58,3 +58,5 @@ bak/
 scripts/
 **/build*/
 pipeline/runs/
+pipeline/tests/
+pipeline/doc/
