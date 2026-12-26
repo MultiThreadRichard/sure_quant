@@ -3,7 +3,7 @@
 
 Usage::
 
-    python scripts/run_single_layer_calibration.py [--dim 4096] [--steps 500] ...
+    python -m llava_quant.run_single_layer_calibration [--dim 4096] [--steps 500] ...
 
 Or import ``main()`` for programmatic use.
 """
@@ -19,7 +19,7 @@ from export.export_rotation_params import export_sure_quantizer
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="Calibrate a single‑layer sure quantizer")  
+    p = argparse.ArgumentParser(description="Calibrate a single‑layer sure quantizer")
     p.add_argument("--dim", type=int, default=4096, help="Input dimension D")
     p.add_argument("--block-size", type=int, default=16, help="Block size g")
     p.add_argument("--num-bits", type=int, default=4, help="Quantisation bits")

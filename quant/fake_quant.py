@@ -90,6 +90,8 @@ class BlockUniformQuantizer(nn.Module):
         self.scale_granularity = scale_granularity
         self.clip_ratio = float(clip_ratio)
         self.eps = eps
+        self.refine_steps = 0
+        self.search_grid = False
         # For b bits, the integer grid is [−2^{b-1}, 2^{b-1}−1].
         # Example b=4: qmin=−8, qmax=7.
         self.qmax = 2 ** (num_bits - 1) - 1
@@ -131,6 +133,32 @@ class BlockUniformQuantizer(nn.Module):
         q = torch.round(z / scale_bc)
         # Clamp to representable range (simulates integer overflow in HW).
         q = torch.clamp(q, self.qmin, self.qmax)
+        # Alternating projection onto a uniform lattice. Holding codes fixed,
+        # the least-squares step minimizes group error. Re-rounding cannot
+        # increase it either. Keep the scale path live for GridCrestLoss.
+        axes = (2,) if scale.ndim == 2 else (0, 2)
+        if self.search_grid:
+            # The two sides of signed INT4 have unequal capacity. Compare
+            # denser and wider grids against the original per group.
+            with torch.no_grad():
+                best = (z - q * scale_bc).square().sum(axes)
+                factor = torch.ones_like(scale)
+                for ratio in (0.88, 1.10):
+                    candidate = (scale_bc * ratio).clamp_min(self.eps)
+                    indices = (z / candidate).round().clamp(self.qmin, self.qmax)
+                    err = (z - indices * candidate).square().sum(axes)
+                    factor = torch.where(err < best, ratio, factor)
+                    best = torch.minimum(best, err)
+            scale = (scale * factor).clamp_min(self.eps)
+            scale_bc = self.broadcast_scale(scale)
+            q = (z / scale_bc).round().clamp(self.qmin, self.qmax)
+        for _ in range(self.refine_steps):
+            codes = q.detach()
+            denom = codes.square().sum(axes)
+            estimate = (z * codes).sum(axes) / denom.clamp_min(1)
+            scale = torch.where(denom > 0, estimate.clamp_min(self.eps), scale)
+            scale_bc = self.broadcast_scale(scale)
+            q = (z / scale_bc).round().clamp(self.qmin, self.qmax)
         # Dequantised value: z_q = q * scale
         z_q = q * scale_bc
 

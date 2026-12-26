@@ -49,7 +49,7 @@ from llava_quant.llava_wa.search import seed_everything
 sample test
 加载后int4模型, val_small评估
 
-CUDA_VISIBLE_DEVICES=0 nohup python scripts/test_val_small_int4.py > logs/val_small_res/flickr_int4_01.log 2>&1 &
+CUDA_VISIBLE_DEVICES=0 nohup python -m llava_quant.val_small_int4 > logs/val_small_res/flickr_int4_01.log 2>&1 &
 
 """
 

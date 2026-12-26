@@ -13,20 +13,20 @@ from PIL import Image
 from config.default_config import SureQuantConfig
 from model.sure_quant_linear import SureQuantLinear
 from model.sure_quantizer import SureQuantizer
-from scripts.llava_quant_calib_wa import (
+from llava_quant.llava_quant_calib_wa import (
     build_parser,
     calibrate_all_quantizers,
     generate_assistant_outputs,
     loss_grid,
 )
-from scripts.llava_wa.persistence import (
+from llava_quant.llava_wa.persistence import (
     INT4_WEIGHTS_NAME,
     _pack_signed_int4,
     _restore_int4_weights,
     _unpack_signed_int4,
     save_quantized_model,
 )
-from scripts.llava_wa.modeling import quantize_linear_layer
+from llava_quant.llava_wa.modeling import quantize_linear_layer
 
 
 class _TinyModel(nn.Module):

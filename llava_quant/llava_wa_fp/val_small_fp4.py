@@ -41,7 +41,7 @@ from llava_quant.llava_wa.modeling_fp4 import load_quantized_model_fp4
 sample test
 加载后fp4模型, val_small评估
 
-CUDA_VISIBLE_DEVICES=1 nohup python scripts/test_val_small_fp4.py > logs/val_small_res/flickr_fp4_01.log 2>&1 &
+CUDA_VISIBLE_DEVICES=1 nohup python -m llava_quant.llava_wa_fp.val_small_fp4 > logs/val_small_res/flickr_fp4_01.log 2>&1 &
 
 """
 

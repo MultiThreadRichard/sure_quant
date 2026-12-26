@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import itertools
+import os
 from dataclasses import replace
 from pathlib import Path
 from typing import Sequence
@@ -10,10 +12,7 @@ import torch
 
 from config.default_config import SureQuantConfig
 
-import getpass
-PATH_PREFIX = f"/home/{getpass.getuser()}"
-# PATH_PREFIX = "/home/ecnu03"
-# PATH_PREFIX = "/home/ecnu01"
+PATH_PREFIX = os.environ.get("PATH_PREFIX", f"/home/{getpass.getuser()}")
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -32,7 +31,6 @@ SEARCH_GRID_KEYS = (
     "calibration_steps",
     "calibration_lr",
     "clip_ratio",
- #   "block_size",
     *LOSS_GRID_KEYS,
 )
 POSITIVE_GRID_KEYS = {"calibration_steps", "calibration_lr", "clip_ratio"}
@@ -121,7 +119,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-vectors-per-layer", type=int, default=512)
     parser.add_argument("--validation-fraction", type=float, default=0.2)
     parser.add_argument("--num-bits", type=int, default=4)
-    #parser.add_argument("--block-size", type=parse_int_grid, default=[32, 64, 128])
     parser.add_argument("--block-size", type=int, default=128)
     parser.add_argument(
         "--clip-ratio-grid",
@@ -144,7 +141,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=[0.001,0.005],
     )
     parser.add_argument("--lambda-rec-grid", type=parse_float_grid, default=[1.0, 2.0])
-    #parser.add_argument("--lambda-dk-grid", type=parse_float_grid, default=[0.1,0.5,0.8])
     parser.add_argument("--lambda-dk-grid", type=parse_float_grid, default=[0.8, 1.2, 1.5])
     parser.add_argument("--lambda-bal-grid", type=parse_float_grid, default=[0.0, 0.1])
     parser.add_argument("--lambda-range-grid", type=parse_float_grid, default=[0.01])

@@ -95,7 +95,7 @@ def loaded_best_model():
     # if not torch.cuda.is_available():
     #     pytest.skip("CUDA device is required to load this saved checkpoint")
 
-    from scripts.llava_quant_calib_wa import load_quantized_model
+    from llava_quant.llava_quant_calib_wa import load_quantized_model
 
     device_map = "cuda"
     model = load_quantized_model(

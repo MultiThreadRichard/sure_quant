@@ -152,3 +152,36 @@ def test_dkoleo_gradient_is_zero_when_clamped():
     assert z.grad.abs().sum().item() == 0.0, (
         "Gradient of clamped-to-zero loss must be exactly zero"
     )
+
+
+def test_qgr_mode_runs_with_context():
+    torch.manual_seed(0)
+    z = torch.randn(32, 2, 16, requires_grad=True)
+    scale = z.detach().abs().amax(dim=-1).clamp_min(1e-4) / 7.0
+    loss = DKoleoLoss(
+        sample_size=32,
+        loss_type="qgr",
+        qgr_lambda_rep=1.0,
+        qgr_lambda_bin=0.1,
+        qgr_enable_sn=False,
+    )({"z": z, "z_hat": z, "scale": scale})
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert z.grad is not None
+    assert z.grad.abs().sum() > 0
+
+
+def test_dkc_mode_runs_with_context():
+    torch.manual_seed(0)
+    z = torch.randn(32, 2, 16, requires_grad=True)
+    scale = z.detach().abs().amax(dim=-1).clamp_min(1e-4) / 7.0
+    loss = DKoleoLoss(
+        sample_size=32,
+        loss_type="dkc",
+        dkc_lambda_util=1.0,
+        dkc_lambda_rep=0.2,
+    )({"z": z, "z_hat": z, "scale": scale})
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert z.grad is not None
+    assert z.grad.abs().sum() > 0

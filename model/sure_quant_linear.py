@@ -74,7 +74,7 @@ class SureQuantLinear(nn.Module):
         original_shape = x.shape
         x2d = x.reshape(-1, x.shape[-1])
         
-        out_dict = self.activation_quantizer(x2d)
+        out_dict = self.activation_quantizer(x2d.float() if input_dtype in (torch.float16, torch.bfloat16) else x2d)
         x_hat = out_dict["x_hat"]
 
         x_hat = x_hat.to(input_dtype)

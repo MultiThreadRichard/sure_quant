@@ -7,7 +7,6 @@ import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-print(f"REPO_ROOT: {REPO_ROOT}")
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
@@ -17,7 +16,6 @@ from llava_quant.llava_wa.search import run_grid_search  # noqa: E402
 
 def grid_search() -> None:
     args = build_parser().parse_args()
-    # print(f"args: {args}")
     start = time.time()
     summary = run_grid_search(args)
     print(

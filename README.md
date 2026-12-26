@@ -59,8 +59,11 @@ sure_quant/
 ├── export/
 │   ├── export_rotation_params.py
 │   └── checkpoint_io.py
-├── scripts/
-│   └── run_single_layer_calibration.py
+├── llava_quant/                 # 单层校准、LLaVA 校准与网格搜索
+├── qwen25vl_quant/              # Qwen2.5-VL 3B / 7B 量化与评测
+├── explore_learn/               # B、P 等研究方法和独立实验
+├── bench_eval/                  # LLaVA 基准评测
+├── docs/                        # 方法与实验说明
 ├── tests/
 ├── requirements.txt
 └── README.md
@@ -70,7 +73,7 @@ sure_quant/
 
 ## 环境要求
 
-- Python >= 3.9
+- Python >= 3.10
 - torch==2.11.0
 - pytest==7.4.4
 
@@ -82,12 +85,28 @@ pip install -r requirements.txt
 
 ---
 
+## 实验入口
+
+以下命令从仓库根目录启动。Bash 脚本可用 `PY` 指定 Python 解释器路径。传入数据和输出路径时推荐使用绝对路径。
+
+| 实验 | 入口 | 说明 |
+| --- | --- | --- |
+| LLaVA | `bash llava_quant/run_experiment.sh best` | 也可选 `grid-all` 或 `grid-llm`，后续参数原样传给 Python |
+| Qwen 3B W4A4 | `python -m qwen25vl_quant.compare_w4a4 MODEL_DIR --output OUTPUT_DIR` | 模型目录需包含 wiki.parquet 和 MME 分片 |
+| Qwen 7B W4A4 | `bash qwen25vl_quant/run_7b_w4a4.sh smoke` | Linux CUDA，设定 `WIKI` 和 `MME_DIR`，完整六方法对比使用 `full` |
+| B / P 独立校准 | `bash explore_learn/run_calib.sh P P_all` | 产物在 `explore_learn/runs/P_all/` |
+| B / P 独立评测 | `bash explore_learn/run_eval.sh P_all` | lmms-eval 五任务，与整模型 PPL / MME 对比分开统计 |
+
+- LLaVA 新入口默认前台运行，原有三个脚本保留后台默认值。用 `OUTPUT` 指定模型输出目录，`BACKGROUND=1` 时可用 `LOG` 指定日志。可通过 `PATH_PREFIX` 覆盖默认路径前缀。
+- 7B 与 B / P 脚本支持 `DEVICE`，独立 B / P 脚本兼容 `DEV`。7B 的 `OUTPUT` 默认为 `output/qwen7b_w4a4`。
+- 单独运行 `explore_learn/grid_search_calibrate_reg.py` 的相关搜索与验证需要外部模块 `scripts.validate_koleo_alternatives` 和 `scripts.validate_blindspot_fixes`。将包含该 `scripts/` 目录的父目录加入 `PYTHONPATH`。
+
 ## 快速开始
 
 ### 1) CLI 单层校准
 
 ```bash
-python scripts/run_single_layer_calibration.py \
+python -m llava_quant.run_single_layer_calibration \
   --dim 4096 \
   --block-size 16 \
   --num-bits 4 \

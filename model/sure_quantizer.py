@@ -3,36 +3,23 @@
 import torch
 import torch.nn as nn
 
-from ops.block_ops import blockify, deblockify
-from ops.hadamard import BlockHadamardTransform
-from ops.givens import BlockGivensRotation
 from model.wrappers import CompositeBlockRotation, StiefelHouseholderRotation
+from ops.block_ops import blockify, deblockify
+from ops.givens import BlockGivensRotation
+from ops.hadamard import BlockHadamardTransform
 from quant.fake_quant import BlockUniformQuantizer
 
 
-class HadamardOnlyQuantizer(nn.Module):
-    """Quantizer using only Hadamard rotation.
+class _BlockQuantizer(nn.Module):
+    """Common block layout and forward contract for all rotation strategies."""
 
-    This quantizer applies only the random sign flip + Walsh-Hadamard transform
-    without any learnable Givens rotation.
-
-    Args:
-        dim: Input dimension ``D``.
-        block_size: Block size ``g`` (must be power of two).
-        num_bits: Quantization bit-width.
-    """
-
-    def __init__(self, dim: int, block_size: int, num_bits: int):
+    def __init__(self, dim: int, block_size: int):
         super().__init__()
         if dim % block_size != 0:
             raise ValueError(f"dim={dim} must be divisible by block_size={block_size}")
-
         self.dim = dim
         self.block_size = block_size
         self.num_blocks = dim // block_size
-
-        self.rotation = BlockHadamardTransform(self.block_size, self.num_blocks)
-        self.quantizer = BlockUniformQuantizer(num_bits)
 
     def forward(self, x: torch.Tensor):
         if x.dim() != 2 or x.shape[1] != self.dim:
@@ -54,7 +41,26 @@ class HadamardOnlyQuantizer(nn.Module):
         }
 
 
-class GivensOnlyQuantizer(nn.Module):
+class HadamardOnlyQuantizer(_BlockQuantizer):
+    """Quantizer using only Hadamard rotation.
+
+    This quantizer applies only the random sign flip + Walsh-Hadamard transform
+    without any learnable Givens rotation.
+
+    Args:
+        dim: Input dimension ``D``.
+        block_size: Block size ``g`` (must be power of two).
+        num_bits: Quantization bit-width.
+    """
+
+    def __init__(self, dim: int, block_size: int, num_bits: int):
+        super().__init__(dim, block_size)
+
+        self.rotation = BlockHadamardTransform(self.block_size, self.num_blocks)
+        self.quantizer = BlockUniformQuantizer(num_bits)
+
+
+class GivensOnlyQuantizer(_BlockQuantizer):
     """Quantizer using only learnable Givens rotation.
 
     This quantizer applies only the learnable Givens rotation without
@@ -68,38 +74,13 @@ class GivensOnlyQuantizer(nn.Module):
     """
 
     def __init__(self, dim: int, block_size: int, num_bits: int):
-        super().__init__()
-        if dim % block_size != 0:
-            raise ValueError(f"dim={dim} must be divisible by block_size={block_size}")
-
-        self.dim = dim
-        self.block_size = block_size
-        self.num_blocks = dim // block_size
+        super().__init__(dim, block_size)
 
         self.rotation = BlockGivensRotation(self.block_size, self.num_blocks)
         self.quantizer = BlockUniformQuantizer(num_bits)
 
-    def forward(self, x: torch.Tensor):
-        if x.dim() != 2 or x.shape[1] != self.dim:
-            raise ValueError(f"Expected x of shape [N, {self.dim}], got {x.shape}")
 
-        x_blk = blockify(x, self.block_size)
-        z = self.rotation(x_blk)
-        z_hat, scale = self.quantizer(z)
-        x_hat_blk = self.rotation.inverse(z_hat)
-        x_hat = deblockify(x_hat_blk)
-
-        return {
-            "x_blk": x_blk,
-            "z": z,
-            "z_hat": z_hat,
-            "x_hat_blk": x_hat_blk,
-            "x_hat": x_hat,
-            "scale": scale,
-        }
-
-
-class SureQuantizer(nn.Module):
+class SureQuantizer(_BlockQuantizer):
     """Full rotation-quantization pipeline.
 
     Args:
@@ -127,17 +108,10 @@ class SureQuantizer(nn.Module):
         scale_granularity: str = "per_block",
         clip_ratio: float = 1.0,
     ):
-        super().__init__()
-        if dim % block_size != 0:
-            raise ValueError(f"dim={dim} must be divisible by block_size={block_size}")
+        super().__init__(dim, block_size)
         if rotation_strategy not in ("rotation", "stiefel"):
-            raise ValueError(
-                f"rotation_strategy must be 'rotation' or 'stiefel', got '{rotation_strategy}'"
-            )
+            raise ValueError(f"rotation_strategy must be 'rotation' or 'stiefel', got '{rotation_strategy}'")
 
-        self.dim = dim
-        self.block_size = block_size
-        self.num_blocks = dim // block_size
         self.rotation_strategy = rotation_strategy
         self.order = order
         self.stiefel_num_reflectors = int(stiefel_num_reflectors)
@@ -164,22 +138,3 @@ class SureQuantizer(nn.Module):
             num_blocks=self.num_blocks,
             num_reflectors=self.stiefel_num_reflectors,
         )
-
-    def forward(self, x: torch.Tensor):
-        if x.dim() != 2 or x.shape[1] != self.dim:
-            raise ValueError(f"Expected x of shape [N, {self.dim}], got {x.shape}")
-
-        x_blk = blockify(x, self.block_size)
-        z = self.rotation(x_blk)
-        z_hat, scale = self.quantizer(z)
-        x_hat_blk = self.rotation.inverse(z_hat)
-        x_hat = deblockify(x_hat_blk)
-
-        return {
-            "x_blk": x_blk,
-            "z": z,
-            "z_hat": z_hat,
-            "x_hat_blk": x_hat_blk,
-            "x_hat": x_hat,
-            "scale": scale,
-        }

@@ -2,9 +2,9 @@
 
 from unittest.mock import patch
 
-from scripts.llava_quant_calib_wa_grid_search import main
-from scripts.llava_wa.search import run_grid_search
-from scripts.llava_quant_calib_wa_grid_search import build_parser
+from llava_quant.grid_search.llava_quant_calib_wa_grid_search import main
+from llava_quant.llava_wa.search import run_grid_search
+from llava_quant.grid_search.llava_quant_calib_wa_grid_search import build_parser
 from pathlib import Path
 import torch
 import sys
@@ -15,7 +15,7 @@ def test_main_dispatches_to_run_grid_search_and_prints_summary(capsys):
     mock_summary = {"best_trial": 3, "best_score": 0.000123456789}
 
     with patch("sys.argv", ["llava_quant_calib_wa_grid_search.py"]), patch(
-        "scripts.llava_quant_calib_wa_grid_search.run_grid_search",
+        "llava_quant.grid_search.llava_quant_calib_wa_grid_search.run_grid_search",
         return_value=mock_summary,
     ) as mock_run:
         main()
@@ -31,7 +31,7 @@ def test_main_handles_empty_summary_gracefully(capsys):
     mock_summary = {"best_trial": -1, "best_score": float("inf")}
 
     with patch("sys.argv", ["llava_quant_calib_wa_grid_search.py"]), patch(
-        "scripts.llava_quant_calib_wa_grid_search.run_grid_search",
+        "llava_quant.grid_search.llava_quant_calib_wa_grid_search.run_grid_search",
         return_value=mock_summary,
     ) as mock_run:
         main()
@@ -56,7 +56,7 @@ def test_main_parses_cli_arguments_before_running():
             "runs/test_out",
         ],
     ), patch(
-        "scripts.llava_quant_calib_wa_grid_search.run_grid_search",
+        "llava_quant.grid_search.llava_quant_calib_wa_grid_search.run_grid_search",
         return_value=mock_summary,
     ) as mock_run:
         main()
@@ -81,19 +81,19 @@ def test_grid_search_saves_best_weights_and_assistant_outputs(
         SimpleNamespace(LlavaForConditionalGeneration=FakeLlava),
     )
     monkeypatch.setattr(
-        "scripts.llava_wa.search.load_calib_data",
+        "llava_quant.llava_wa.search.load_calib_data",
         lambda **_kwargs: (processor, calibration_data),
     )
     monkeypatch.setattr(
-        "scripts.llava_wa.search.quantize_llava_model",
+        "llava_quant.llava_wa.search.quantize_llava_model",
         lambda model, **_kwargs: model,
     )
     monkeypatch.setattr(
-        "scripts.llava_wa.search.calibrate_all_quantizers",
+        "llava_quant.llava_wa.search.calibrate_all_quantizers",
         lambda *_args, **_kwargs: {},
     )
     monkeypatch.setattr(
-        "scripts.llava_wa.search.reconstruction_score",
+        "llava_quant.llava_wa.search.reconstruction_score",
         lambda *_args, **_kwargs: (0.125, {"layer": 0.125}),
     )
 
@@ -109,10 +109,10 @@ def test_grid_search_saves_best_weights_and_assistant_outputs(
         {"image": "sample2.jpg", "assistant": "second answer"},
     ]
     monkeypatch.setattr(
-        "scripts.llava_wa.search.save_quantized_model", fake_save
+        "llava_quant.llava_wa.search.save_quantized_model", fake_save
     )
     monkeypatch.setattr(
-        "scripts.llava_wa.search.generate_assistant_outputs",
+        "llava_quant.llava_wa.search.generate_assistant_outputs",
         lambda *_args, **_kwargs: assistant_outputs,
     )
 
