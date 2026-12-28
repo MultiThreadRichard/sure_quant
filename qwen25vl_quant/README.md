@@ -189,3 +189,43 @@ python3 -m qwen25vl_quant.compare_7b_w4a4 "$OUTPUT"
 
 - 单组命令中的方法名可换成表中任意一项。B/P 系列沿用 explore_learn 的符号种子 42 和 absmax/7 量化器。视觉与融合层仅使用视觉行。所有方法检查 196 个语言层、160 个视觉层、2 个融合层。独立旋转填充视觉 MLP 并重新清零，共享旋转只对 down_proj 输入和权重列补零到 3456，量化旋转后不再清零。嵌入、卷积、输出头、KV 保持浮点。均为 W4A4 伪量化，不生成打包推理权重。
 - 六组沿用 3B 的 WikiText-2 raw 测试集 512 token 非重叠窗口及 MME 14 类 2374 题，最大像素 448²，贪心解码最多 8 个新 token。同一计分器按图像题对计算单题准确率和两题全对率。每组写入 JSON、JSONL 和日志。汇总时校验校准输入与采样计划摘要、模态行数、WikiText token 摘要、模型及评测设置、逐题对齐和分数，输出 comparison.json 与 15 份配对 bootstrap 报告。使用新的输出目录，避免和旧三组结果混用。
+
+<a id="mmbench-7b"></a>
+## Qwen2.5-VL-7B-Instruct W4A4 的 MMBench 六方法对比
+
+在 Linux CUDA 服务器从仓库根目录运行。依赖与 7B PPL / MME 相同，数据只需本地模型、Flickr30k 和带答案的 MMBench dev 英文 TSV。无需 WikiText、MME 数据或外部判题服务。
+
+```bash
+export MODEL_DIR=/path/to/Qwen2.5-VL-7B-Instruct
+export FLICKR_DIR=/path/to/flickr30k/data
+export MMBENCH_TSV=/path/to/mmbench_dev_20230712.tsv
+export DEVICE=cuda:0
+export OUTPUT=output/qwen7b_mmbench
+
+# 六方法真实冒烟测试，每组一张校准图、最多 16 行、1 步，评第一题的全部轮次
+bash qwen25vl_quant/run_7b_mmbench.sh smoke --all-rounds
+
+# 正式 CircularEval，推荐作为主报指标
+bash qwen25vl_quant/run_7b_mmbench.sh full --all-rounds
+
+# 可选的单轮对照，另行校准并评测
+bash qwen25vl_quant/run_7b_mmbench.sh full --no-all-rounds
+```
+
+脚本按 `legacy`、`grid_crest`、`grid_crest_ls`、`B`、`P`、`P+grid_crest` 启动六个独立进程。默认关闭 CircularEval。设置 `CIRCULAR_EVAL=1` 等同于传入 `--all-rounds`，显式命令行开关优先。可用 `PY` 指定解释器。
+
+- **校准**沿用上文 7B 六组流程。使用 Flickr30k 第一分片前 128 张图及首条 caption，种子 0，语言塔最多 64 行视觉和 64 行文本，视觉与融合各最多 128 行。Adam 25 步，学习率 0.005。每组覆盖语言 196、视觉 160、融合 2，共 358 个线性层。仅模拟 W4A4，保留各方法自身的目标、初始化和定标。
+- **题目**需要 `index`、`image`、`question`、连续的 2–4 个选项列（A 至 D）及 `answer` 字母。支持可选的 `hint`、`category`、`l2-category` 和图片索引引用。若 TSV 已包含相对原题编号加百万整数倍的轮换副本，检查其题干、图像和选项答案映射后只使用原题。无标签 test 文件不能用于本地准确率对比。
+- **生成**使用 Qwen 聊天模板，按提示、题干、选项和单字母回答指令组装输入。每题单独组批，图像最大像素数 448²，贪心解码最多 8 个新 token。CircularEval 将 N 个选项依次左移 0 至 N−1 位，按展示位置重新标注正确字母。每题只有全部轮次正确才得分。采用与仓库 LLaVA 共用的本地启发式字母解析，无法解析计错，结果可能与官方服务器判分有差异。
+- **输出**保存在 `$OUTPUT/single/` 或 `$OUTPUT/circular/`，冒烟测试额外隔离在 `$OUTPUT/smoke/` 下。每组输出逐轮 JSONL、指标 JSON、运行日志。汇总时核对校准指纹、分组行数、TSV SHA-256、模型和生成设置，再逐题复算。正式 `comparison.json` 包含总体、类别和二级类别准确率（0–1）、解析失败轮数、相对 legacy 和 P+grid_crest 相对 P 的变化（百分点）。冒烟测试只生成 `smoke_check.json` 作为汇总。请为不同版本的实验使用独立输出目录。
+
+单独重跑某组或只复算已有六组 CircularEval 结果：
+
+```bash
+python3 -m qwen25vl_quant.eval_mmbench P+grid_crest --all-rounds \
+  --model-dir "$MODEL_DIR" --flickr-dir "$FLICKR_DIR" --device "$DEVICE" \
+  --question-file "$MMBENCH_TSV" --output "$OUTPUT"
+python3 -m qwen25vl_quant.compare_7b_mmbench "$OUTPUT/circular" --question-file "$MMBENCH_TSV"
+```
+
+无权重单元测试使用 `python3 -m pytest -q tests/test_qwen25vl_7b_mmbench.py`。Linux CUDA 上也可用 `RUN_QWEN7B_MMBENCH_SMOKE=1 python3 -m pytest -q tests/test_qwen25vl_7b_mmbench_smoke.py` 启动六组真实冒烟测试，该测试使用临时输出目录。未显式开启或非 Linux 环境自动跳过。

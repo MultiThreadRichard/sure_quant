@@ -22,19 +22,19 @@ from .w4a4_protocol import JOINT, wiki_tokens
 from .w4a4_protocol import METHODS_7B as METHODS
 
 
-def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def add_calibration_args(parser):
     parser.add_argument('method', choices=METHODS)
     parser.add_argument('--model-dir', type=Path, default=Path(common.MODEL_DIR))
     parser.add_argument('--flickr-dir', type=Path, default=common.FLICKR_DIR)
-    parser.add_argument('--wiki', type=Path, required=True)
-    parser.add_argument('--mme-dir', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--smoke', action='store_true')
     parser.add_argument('--steps', type=int)
     parser.add_argument('--cal-images', type=int)
     parser.add_argument('--capacity', type=int)
+
+
+def parse_calibration_args(parser, argv=None):
     args = parser.parse_args(argv)
     for field, full, smoke in [('steps', 25, 1), ('cal_images', 128, 1), ('capacity', 128, 16)]:
         if getattr(args, field) is None:
@@ -51,7 +51,15 @@ def parse_args(argv=None):
     return args
 
 
-def check_inputs(args):
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_calibration_args(parser)
+    parser.add_argument('--wiki', type=Path, required=True)
+    parser.add_argument('--mme-dir', type=Path, required=True)
+    return parse_calibration_args(parser, argv)
+
+
+def check_calibration_inputs(args):
     config = json.loads((args.model_dir / 'config.json').read_text())
     text = config.get('text_config', config)
     if (config.get('model_type'), text.get('hidden_size'), text.get('num_hidden_layers'),
@@ -66,6 +74,10 @@ def check_inputs(args):
     flickr = pq.ParquetFile(args.flickr_dir / name)
     if flickr.metadata.num_rows < lo + args.cal_images or not {'image', 'caption'} <= set(flickr.schema_arrow.names):
         raise ValueError('Incomplete Flickr30k calibration split')
+
+
+def check_inputs(args):
+    check_calibration_inputs(args)
     wiki = pq.ParquetFile(args.wiki)
     if 'text' not in wiki.schema_arrow.names or (not args.smoke and wiki.metadata.num_rows != 4358):
         raise ValueError('Expected WikiText-2 raw test split')
@@ -91,10 +103,13 @@ def calibration_inputs(processor, args):
         yield inputs
 
 
-def run(args):
+def require_cuda(args):
     if sys.platform != 'linux' or torch.device(args.device).type != 'cuda' or not torch.cuda.is_available():
         raise RuntimeError('7B runs and smoke tests require a Linux CUDA server')
-    paths = check_inputs(args)
+
+
+def prepare_w4a4(args):
+    """Load and calibrate all three towers identically for each 7B benchmark."""
     torch.cuda.set_device(torch.device(args.device).index or 0)
     torch.manual_seed(0)
     model, processor = common.load_model_fp16(args.device, model_dir=args.model_dir,
@@ -114,14 +129,21 @@ def run(args):
     del targets, acts
     model.eval()
     args.output.mkdir(parents=True, exist_ok=True)
+    metadata = dict(method=args.method, model=str(args.model_dir), steps=args.steps,
+                    cal_images=args.cal_images, capacity=args.capacity, flickr_dir=str(args.flickr_dir),
+                    smoke=args.smoke, calibration_sha256=fingerprint, learning_rate=LR,
+                    rows={g: torch.bincount(y, minlength=2).tolist() for g, y in labels.items()},
+                    counts=counts, seed=0, device=args.device, max_pixels=448**2)
+    return model, processor, metadata
+
+
+def run(args):
+    require_cuda(args)
+    paths = check_inputs(args)
+    model, processor, metadata = prepare_w4a4(args)
     ids = wiki_tokens(processor, args.wiki)
-    result = dict(method=args.method, model=str(args.model_dir), steps=args.steps,
-                  cal_images=args.cal_images, capacity=args.capacity, flickr_dir=str(args.flickr_dir),
-                  wiki=str(args.wiki), mme_dir=str(args.mme_dir), smoke=args.smoke,
-                  calibration_sha256=fingerprint, learning_rate=LR,
+    result = dict(**metadata, wiki=str(args.wiki), mme_dir=str(args.mme_dir),
                   wiki_ids_sha256=hashlib.sha256(ids.numpy().tobytes()).hexdigest(),
-                  rows={g: torch.bincount(y, minlength=2).tolist() for g, y in labels.items()},
-                  counts=counts, seed=0, device=args.device, max_pixels=448**2,
                   **perplexity(model, ids[:64] if args.smoke else ids))
     summary = args.output / f'{args.method}.json'
     if args.smoke:

@@ -94,11 +94,12 @@ pip install -r requirements.txt
 | LLaVA | `bash llava_quant/run_experiment.sh best` | 也可选 `grid-all` 或 `grid-llm`，后续参数原样传给 Python |
 | Qwen 3B W4A4 | `python -m qwen25vl_quant.compare_w4a4 MODEL_DIR --output OUTPUT_DIR` | 模型目录需包含 wiki.parquet 和 MME 分片 |
 | Qwen 7B W4A4 | `bash qwen25vl_quant/run_7b_w4a4.sh smoke` | Linux CUDA，设定 `WIKI` 和 `MME_DIR`，完整六方法对比使用 `full` |
+| Qwen 7B W4A4 MMBench | `bash qwen25vl_quant/run_7b_mmbench.sh smoke --all-rounds` | Linux CUDA，设定 `MMBENCH_TSV`，详见 [六方法评测说明](qwen25vl_quant/README.md#mmbench-7b) |
 | B / P 独立校准 | `bash explore_learn/run_calib.sh P P_all` | 产物在 `explore_learn/runs/P_all/` |
 | B / P 独立评测 | `bash explore_learn/run_eval.sh P_all` | lmms-eval 五任务，与整模型 PPL / MME 对比分开统计 |
 
 - LLaVA 新入口默认前台运行，原有三个脚本保留后台默认值。用 `OUTPUT` 指定模型输出目录，`BACKGROUND=1` 时可用 `LOG` 指定日志。可通过 `PATH_PREFIX` 覆盖默认路径前缀。
-- 7B 与 B / P 脚本支持 `DEVICE`，独立 B / P 脚本兼容 `DEV`。7B 的 `OUTPUT` 默认为 `output/qwen7b_w4a4`。
+- 7B 与 B / P 脚本支持 `DEVICE`，独立 B / P 脚本兼容 `DEV`。7B 的 PPL / MME 默认输出到 `output/qwen7b_w4a4`，MMBench 默认输出到 `output/qwen7b_mmbench`。
 - 单独运行 `explore_learn/grid_search_calibrate_reg.py` 的相关搜索与验证需要外部模块 `scripts.validate_koleo_alternatives` 和 `scripts.validate_blindspot_fixes`。将包含该 `scripts/` 目录的父目录加入 `PYTHONPATH`。
 
 ## 快速开始
