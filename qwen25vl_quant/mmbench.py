@@ -12,6 +12,8 @@ from pathlib import Path
 from bench_eval.mmbench_common import ALL_OPTIONS, build_question, extract_choice, load_image_from_base64
 
 LETTERS = "".join(ALL_OPTIONS)
+ROUND_STRIDE = 1_000_000
+Round = tuple[tuple[str, ...], str]  # displayed options, displayed answer
 
 
 @dataclass(frozen=True)
@@ -24,6 +26,7 @@ class Question:
     answer: str
     category: str
     l2_category: str
+    supplied_rounds: tuple[Round, ...] = ()
 
 
 def _parse(row: dict) -> Question:
@@ -76,44 +79,73 @@ def read_questions(path: Path, smoke=False) -> tuple[list[Question], str]:
                 if item.index in rows:
                     raise ValueError(f"Duplicate question index {item.index}")
                 rows[item.index] = item
-                if smoke and len(rows) == 1 and item.index < 1_000_000 and not item.image.isdecimal():
-                    break
     finally:
         csv.field_size_limit(old_limit)
     if not rows:
         raise ValueError("Empty MMBench dev TSV")
 
-    questions = []
+    groups = defaultdict(list)
     for item in rows.values():
-        base = rows.get(item.index % 1_000_000)
-        if item.index >= 1_000_000 and base is not None:
-            # The input can already encode rotated rounds. Reconstruct all rounds from the original.
-            valid = any(
-                opts == item.options and expected == item.answer
-                for _, opts, expected in rotations(base, True)
-            )
-            if not valid or item.question != base.question or item.image not in (base.image, str(base.index)):
-                raise ValueError(f"Inconsistent pre-rotated question {item.index}")
-            continue
+        base = rows.get(item.index % ROUND_STRIDE, item)
+        if item.index != base.index:
+            if (
+                item.question != base.question
+                or item.hint != base.hint
+                or item.image not in (base.image, str(base.index))
+            ):
+                raise ValueError(f"Inconsistent pre-rotated question {item.index}: question, hint or image")
+        groups[base.index].append(item)
+
+    questions = []
+    for index, group in groups.items():
+        item = rows[index]
+        if len(group) > 1:
+            item = replace(item, supplied_rounds=_validated_rounds(item, group))
         if item.image.isdecimal():
             source = rows.get(int(item.image))
             if source is None or source.image.isdecimal():
                 raise ValueError(f"Question {item.index}: unresolved image reference")
             item = replace(item, image=source.image)
-        # Fail before expensive calibration on corrupt inputs.
+        # Validate the entire TSV even in smoke mode, before loading the model.
         with load_image_from_base64(item.image):
             pass
         questions.append(item)
-        if smoke:
-            break
-    return questions, digest.hexdigest()
+    return questions[:1] if smoke else questions, digest.hexdigest()
+
+
+def _cycle(item: Question, width: int) -> list[Round]:
+    """Rotate a prefix of the options, leaving the suffix and its answer positions fixed."""
+    moving, fixed = item.options[:width], item.options[width:]
+    answer = LETTERS.index(item.answer)
+    return [
+        (moving[i:] + moving[:i] + fixed, LETTERS[(answer - i) % width] if answer < width else item.answer)
+        for i in range(width)
+    ]
+
+
+def _validated_rounds(base: Question, group: list[Question]) -> tuple[Round, ...]:
+    # MMBench dev includes ABCD -> CABD -> BCAD as well as full four-way cycles.
+    # Use the actual TSV order. Only fill missing rotations for partially expanded inputs.
+    group.sort(key=lambda row: row.index)
+    supplied = [(row.options, row.answer) for row in group]
+    n = len(base.options)
+    for width in [4, 3] if n == 4 else [n]:
+        remaining = _cycle(base, width)
+        for pair in supplied:
+            if pair not in remaining:
+                break
+            remaining.remove(pair)
+        else:
+            return tuple(supplied + remaining)
+    raise ValueError(
+        f"Inconsistent pre-rotated question group {[row.index for row in group]}: options or answer"
+    )
 
 
 def rotations(item: Question, circular: bool):
-    n = len(item.options)
-    answer = LETTERS.index(item.answer)
-    for offset in range(n if circular else 1):
-        yield offset, item.options[offset:] + item.options[:offset], LETTERS[(answer - offset) % n]
+    rounds = item.supplied_rounds or _cycle(item, len(item.options))
+    for offset, (options, answer) in enumerate(rounds if circular else rounds[:1]):
+        yield offset, options, answer
 
 
 def prompts(item: Question, circular: bool):
