@@ -26,9 +26,9 @@ else:
 EXPECTED_LINEARS = 358
 
 
-def fq(z: torch.Tensor) -> torch.Tensor:
+def fq(z: torch.Tensor, mode: str = "absmax") -> torch.Tensor:
     """INT4 fake quantisation per 128-group on the last dim of a [N, G*128] tensor."""
-    return rot.fake_quant_int4(z.reshape(z.shape[0], -1, rot.GROUP)).reshape(z.shape)
+    return rot.fake_quant_int4(z.reshape(z.shape[0], -1, rot.GROUP), mode).reshape(z.shape)
 
 
 def quant_targets(model: nn.Module) -> dict[str, nn.Linear]:
@@ -60,26 +60,30 @@ def apply_rotations(model, state, device, targets):
             s = state[name]
             signs = s["signs"].to(device)
             theta = s["theta"].to(device)
+            weight_scale = s.get("weight_scale", "absmax")
+            activation_scale = s.get("activation_scale", "absmax")
             pad = s.get("pad")
             w = mod.weight.data.float()
             if pad:
                 w = F.pad(w, (0, pad - w.shape[1]))
+            wq = fq(rot.rotate(w, signs, theta), weight_scale)
+            if pad:
                 new = nn.Linear(pad, mod.out_features, bias=mod.bias is not None, device=device, dtype=torch.float16)
                 parent_name, child = name.rsplit(".", 1)
                 setattr(model.get_submodule(parent_name), child, new)
-                new.weight.data.copy_(fq(rot.rotate(w, signs, theta)).to(torch.float16))
+                new.weight.data.copy_(wq.to(torch.float16))
                 if mod.bias is not None:
                     new.bias.data.copy_(mod.bias.data)
                 target, in_pad = new, pad
             else:
-                mod.weight.data.copy_(fq(rot.rotate(w, signs, theta)).to(torch.float16))
+                mod.weight.data.copy_(wq.to(torch.float16))
                 target, in_pad = mod, None
 
-            def pre(_m, inp, signs=signs, theta=theta, in_pad=in_pad):
+            def pre(_m, inp, signs=signs, theta=theta, in_pad=in_pad, mode=activation_scale):
                 x = inp[0].reshape(-1, inp[0].shape[-1]).float()
                 if in_pad and in_pad > x.shape[-1]:
                     x = F.pad(x, (0, in_pad - x.shape[-1]))
-                xq = fq(rot.rotate(x, signs, theta))
+                xq = fq(rot.rotate(x, signs, theta), mode)
                 return (xq.reshape(*inp[0].shape[:-1], xq.shape[-1]).to(torch.float16),)
 
             target.register_forward_pre_hook(pre)

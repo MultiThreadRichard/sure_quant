@@ -8,7 +8,7 @@ For every 128-element group g of a linear's input / weight row:
 theta (init 0) is the only learned quantity. Weights and activations share the same rotation, so
 W4A4 computes (W R^T)(R x).
 
-Fake quantisation: INT4 symmetric, per 128-group, scale = absmax / 7 (not detached), codes clamped to [-8, 7],
+Fake quantisation: INT4 symmetric, per 128-group, initial scale = absmax / 7 (optionally refined by LS), codes clamped to [-8, 7],
 straight-through rounding.
 """
 
@@ -83,15 +83,23 @@ def rotate_blocks(x: torch.Tensor, M: torch.Tensor) -> torch.Tensor:
     return torch.einsum("ngi,gij->ngj", x.reshape(x.shape[0], -1, GROUP), M)
 
 
-def fake_quant_int4(x: torch.Tensor) -> torch.Tensor:
+def fake_quant_int4(x: torch.Tensor, mode: str = "absmax") -> torch.Tensor:
     """Symmetric INT4 fake quantisation per group (last dim = GROUP); scale not detached."""
     scale = (x.abs().amax(dim=-1, keepdim=True) / QMAX).clamp_min(1e-8)
+    if mode != "absmax":
+        if mode not in ("ls", "grid_ls"):
+            raise ValueError(f"Unknown INT4 scale mode: {mode}")
+        # Import only for the 7B variants so standalone B/P stays self-contained.
+        from quant.fake_quant import refine_scale
+
+        scale = refine_scale(x, scale, qmin=QMIN, qmax=QMAX, eps=1e-8,
+                             steps=2, search_grid=mode == "grid_ls")
     z = x / scale
     z = z + (torch.round(z) - z).detach()                 # straight-through round
     return torch.clamp(z, QMIN, QMAX) * scale
 
 
-def quant_weight(W: torch.Tensor, M: torch.Tensor) -> torch.Tensor:
+def quant_weight(W: torch.Tensor, M: torch.Tensor, mode: str = "absmax") -> torch.Tensor:
     """Q(R_g W_g) for a weight [out, in]; differentiable in M (used in calibration)."""
     out, inn = W.shape
-    return fake_quant_int4(rotate_blocks(W, M)).reshape(out, inn)
+    return fake_quant_int4(rotate_blocks(W, M), mode).reshape(out, inn)

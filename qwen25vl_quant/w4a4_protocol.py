@@ -6,6 +6,11 @@ from pathlib import Path
 INDEPENDENT = ("legacy", "grid_crest", "grid_crest_ls")
 JOINT = ("B", "P", "P+grid_crest")
 METHODS_7B = (*INDEPENDENT, *JOINT)
+# MMBench-only extensions. Existing six-method MME/PPL comparisons stay unchanged.
+P_REFINEMENTS = {
+    "P-AdaptiveLS": {"base": "P", "criterion": "balanced_relative_mse", "min_gain": 0.01, "max_fraction": 0.5},
+}
+MMBENCH_ALL = (*METHODS_7B, *P_REFINEMENTS)
 COUNTS_7B = {"language": 196, "vision": 160, "merger": 2}
 
 

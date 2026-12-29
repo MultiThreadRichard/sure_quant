@@ -13,7 +13,8 @@ from explore_learn import calibrate, fakequant
 from .config import Qwen25VLQuantScope
 from .modeling import iter_linear_targets
 from .w4a4_protocol import COUNTS_7B as COUNTS
-from .w4a4_protocol import JOINT
+from .adaptive_ls import apply_scale_budget, assess_layer
+from .w4a4_protocol import JOINT, P_REFINEMENTS
 
 LR = 0.005
 
@@ -45,7 +46,7 @@ def select_rows(token_ids, capacity, seed=0):
 
 
 @torch.no_grad()
-def capture(model, inputs, capacity):
+def capture(model, inputs, capacity, *, row_seed=0):
     """Capture only the selected rows before installing any W4A4 wrappers."""
     targets = list(iter_linear_targets(model, Qwen25VLQuantScope()))
     counts = Counter(t.group for t in targets)
@@ -55,7 +56,7 @@ def capture(model, inputs, capacity):
                for sample in inputs]
     if not samples:
         raise ValueError('No calibration samples')
-    plan = select_rows([s['input_ids'][0].tolist() for s in samples], capacity)
+    plan = select_rows([s['input_ids'][0].tolist() for s in samples], capacity, seed=row_seed)
     digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode())
     for sample in samples:
         for k in sorted(sample):
@@ -97,6 +98,8 @@ def capture(model, inputs, capacity):
 
 
 def joint_config(method, labels, group):
+    if method in P_REFINEMENTS:
+        method = P_REFINEMENTS[method]["base"]
     if method not in JOINT:
         raise ValueError(method)
     vis = int((labels == 0).sum())
@@ -119,9 +122,11 @@ def pad_inputs(target, x):
     return x
 
 
-def quantize_joint(model, targets, acts, labels, args):
+def quantize_joint(model, targets, acts, labels, args, *, diagnostics=None):
     """Shared input-axis rotations. Pad vision down_proj only, as in explore_learn."""
     state = {}
+    if diagnostics is None:
+        diagnostics = {}
     for i, t in enumerate(targets, 1):
         x = pad_inputs(t, acts.pop(t.name))
         weight = t.module.weight.detach().float()
@@ -136,8 +141,13 @@ def quantize_joint(model, targets, acts, labels, args):
             raise ValueError(f'Nonfinite calibration: {t.name}')
         if pad:
             rotation['pad'] = x.shape[-1]
+        if args.method == "P-AdaptiveLS":
+            diagnostics[t.name] = assess_layer(weight, x, lab, rotation)
         state[t.name] = rotation
         print(f'{args.method} {i}/{len(targets)} {t.name}', flush=True)
+    if args.method == "P-AdaptiveLS":
+        selected = apply_scale_budget(state, diagnostics, P_REFINEMENTS[args.method]["max_fraction"])
+        print(f"Adaptive final grid_ls={selected} absmax={len(state) - selected}", flush=True)
     applied = fakequant.apply_rotations(model, state, args.device, {t.name: t.module for t in targets})
     if applied != sum(COUNTS.values()):
         raise ValueError(f'Applied only {applied} shared rotations')

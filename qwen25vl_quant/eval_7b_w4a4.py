@@ -10,7 +10,7 @@ import pyarrow.parquet as pq
 import torch
 from PIL import Image
 
-from explore_learn import common
+from explore_learn import common, rot
 
 from .calibration_7b import LR, capture, pad_inputs, quantize_joint
 from .config import build_surequant_config
@@ -18,12 +18,12 @@ from .eval_w4a4 import finish_evaluation, perplexity, predict_batch, quantize
 from .invariants import assert_vision_mlp_pads_zero
 from .modeling import find_vision_root
 from .w4a4_protocol import COUNTS_7B as COUNTS
-from .w4a4_protocol import JOINT, wiki_tokens
+from .w4a4_protocol import JOINT, P_REFINEMENTS, wiki_tokens
 from .w4a4_protocol import METHODS_7B as METHODS
 
 
-def add_calibration_args(parser):
-    parser.add_argument('method', choices=METHODS)
+def add_calibration_args(parser, methods=METHODS):
+    parser.add_argument('method', choices=methods)
     parser.add_argument('--model-dir', type=Path, default=Path(common.MODEL_DIR))
     parser.add_argument('--flickr-dir', type=Path, default=common.FLICKR_DIR)
     parser.add_argument('--output', type=Path, required=True)
@@ -114,8 +114,13 @@ def prepare_w4a4(args):
     torch.manual_seed(0)
     model, processor = common.load_model_fp16(args.device, model_dir=args.model_dir,
                                                local_files_only=True)
-    targets, acts, labels, fingerprint = capture(model, calibration_inputs(processor, args), args.capacity)
-    if args.method in JOINT:
+    row_seed = getattr(args, "row_seed", 0)
+    targets, acts, labels, fingerprint = capture(
+        model, calibration_inputs(processor, args), args.capacity, row_seed=row_seed)
+    if args.method in P_REFINEMENTS:
+        diagnostics = {}
+        counts = quantize_joint(model, targets, acts, labels, args, diagnostics=diagnostics)
+    elif args.method in JOINT:
         counts = quantize_joint(model, targets, acts, labels, args)
     else:
         cfg = build_surequant_config(device=args.device, dk_loss_type=args.method,
@@ -133,7 +138,14 @@ def prepare_w4a4(args):
                     cal_images=args.cal_images, capacity=args.capacity, flickr_dir=str(args.flickr_dir),
                     smoke=args.smoke, calibration_sha256=fingerprint, learning_rate=LR,
                     rows={g: torch.bincount(y, minlength=2).tolist() for g, y in labels.items()},
-                    counts=counts, seed=0, device=args.device, max_pixels=448**2)
+                    counts=counts, seed=row_seed, device=args.device, max_pixels=448**2)
+    if args.method in ("P", "P-AdaptiveLS"):
+        metadata["sign_seed"] = rot.SIGN_SEED
+        print(f"row_seed={row_seed} sign_seed={rot.SIGN_SEED} calibration_sha256={fingerprint}", flush=True)
+    if args.method in P_REFINEMENTS:
+        metadata["refinement"] = P_REFINEMENTS[args.method]
+        args.output.joinpath(f"{args.method}.calibration.json").write_text(
+            json.dumps(diagnostics, indent=2, allow_nan=False))
     return model, processor, metadata
 
 

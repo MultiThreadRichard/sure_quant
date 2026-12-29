@@ -56,6 +56,32 @@ def asym_quant_dequant(x, scale, zero, maxq):
     return (q - zero) * scale
 
 
+def refine_scale(z, scale, *, qmin, qmax, eps, steps, search_grid):
+    """Refine a broadcast scale [N or 1, M, 1]. Only discrete choices are detached."""
+    axes = (2,) if scale.shape[0] == z.shape[0] else (0, 2)
+
+    def codes(s):
+        return (z.detach() / s.detach()).round().clamp(qmin, qmax)
+
+    if search_grid:
+        # Test the original grid first so ties retain the original scale.
+        with torch.no_grad():
+            best = (z - codes(scale) * scale).square().sum(axes, keepdim=True)
+            factor = torch.ones_like(scale)
+            for ratio in (0.88, 1.10):
+                candidate = (scale * ratio).clamp_min(eps)
+                err = (z - codes(candidate) * candidate).square().sum(axes, keepdim=True)
+                factor = torch.where(err < best, ratio, factor)
+                best = torch.minimum(best, err)
+        scale = (scale * factor).clamp_min(eps)
+    for _ in range(steps):
+        q = codes(scale)
+        denom = q.square().sum(axes, keepdim=True)
+        estimate = (z * q).sum(axes, keepdim=True) / denom.clamp_min(1)
+        scale = torch.where(denom > 0, estimate.clamp_min(eps), scale)
+    return scale
+
+
 class BlockUniformQuantizer(nn.Module):
     """Symmetric per‑block uniform fake quantizer.
 
@@ -128,37 +154,13 @@ class BlockUniformQuantizer(nn.Module):
         scale = torch.clamp(scale, min=self.eps)
         scale_bc = self.broadcast_scale(scale)
 
-        # ---- 2. Quantise: float → int → float ----
-        # Integer indices: q = round(z / scale)
-        q = torch.round(z / scale_bc)
-        # Clamp to representable range (simulates integer overflow in HW).
-        q = torch.clamp(q, self.qmin, self.qmax)
-        # Alternating projection onto a uniform lattice. Holding codes fixed,
-        # the least-squares step minimizes group error. Re-rounding cannot
-        # increase it either. Keep the scale path live for GridCrestLoss.
-        axes = (2,) if scale.ndim == 2 else (0, 2)
-        if self.search_grid:
-            # The two sides of signed INT4 have unequal capacity. Compare
-            # denser and wider grids against the original per group.
-            with torch.no_grad():
-                best = (z - q * scale_bc).square().sum(axes)
-                factor = torch.ones_like(scale)
-                for ratio in (0.88, 1.10):
-                    candidate = (scale_bc * ratio).clamp_min(self.eps)
-                    indices = (z / candidate).round().clamp(self.qmin, self.qmax)
-                    err = (z - indices * candidate).square().sum(axes)
-                    factor = torch.where(err < best, ratio, factor)
-                    best = torch.minimum(best, err)
-            scale = (scale * factor).clamp_min(self.eps)
-            scale_bc = self.broadcast_scale(scale)
-            q = (z / scale_bc).round().clamp(self.qmin, self.qmax)
-        for _ in range(self.refine_steps):
-            codes = q.detach()
-            denom = codes.square().sum(axes)
-            estimate = (z * codes).sum(axes) / denom.clamp_min(1)
-            scale = torch.where(denom > 0, estimate.clamp_min(self.eps), scale)
-            scale_bc = self.broadcast_scale(scale)
-            q = (z / scale_bc).round().clamp(self.qmin, self.qmax)
+        if self.search_grid or self.refine_steps:
+            scale_bc = refine_scale(
+                z, scale_bc, qmin=self.qmin, qmax=self.qmax, eps=self.eps,
+                steps=self.refine_steps, search_grid=self.search_grid,
+            )
+            scale = scale_bc.reshape_as(scale)
+        q = (z / scale_bc).round().clamp(self.qmin, self.qmax)
         # Dequantised value: z_q = q * scale
         z_q = q * scale_bc
 

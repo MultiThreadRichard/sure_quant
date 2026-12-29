@@ -9,11 +9,13 @@ from bench_eval.mmbench_common import load_image_from_base64
 from . import eval_7b_w4a4 as runner
 from .eval_w4a4 import predict_batch
 from .mmbench import grade, prompts, read_questions, score
+from .w4a4_protocol import MMBENCH_ALL
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    runner.add_calibration_args(parser)
+    runner.add_calibration_args(parser, MMBENCH_ALL)
+    parser.add_argument("--row-seed", type=int, default=0, help="Flickr30k row sampling only")
     parser.add_argument("--question-file", required=True, type=Path, help="Labelled MMBench dev TSV")
     parser.add_argument(
         "--all-rounds",
@@ -23,6 +25,8 @@ def parse_args(argv=None):
         help="Require correct answers under every cyclic option rotation",
     )
     args = runner.parse_calibration_args(parser, argv)
+    if args.row_seed < 0:
+        parser.error("--row-seed must be nonnegative")
     args.output /= "circular" if args.all_rounds else "single"
     return args
 

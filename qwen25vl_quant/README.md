@@ -229,3 +229,28 @@ python3 -m qwen25vl_quant.compare_7b_mmbench "$OUTPUT/circular" --question-file 
 ```
 
 无权重单元测试使用 `python3 -m pytest -q tests/test_qwen25vl_7b_mmbench.py`。Linux CUDA 上也可用 `RUN_QWEN7B_MMBENCH_SMOKE=1 python3 -m pytest -q tests/test_qwen25vl_7b_mmbench_smoke.py` 启动六组真实冒烟测试，该测试使用临时输出目录。未显式开启或非 Linux 环境自动跳过。
+
+### P-AdaptiveLS 与 P 的配对评测
+
+`P-AdaptiveLS` 复用 P 训练的共享旋转。每层固定旋转，分别用 AbsMax 和 GridLS 同时量化权重、激活。在相同校准行上比较逐 token 相对输出平方误差，语言层对视觉和文本均值等权，视觉与融合层只用视觉行。GridLS 以 absmax/7 为基准，在 1、0.88、1.10 倍步长中逐组选择误差最小者，再交替更新整数码和最小二乘步长两次。
+
+相对降幅超过 1% 的层按降幅降序排列，最多 50% 的线性层使用 GridLS（358 层中最多 179 层）。其余层保留 AbsMax。两个超参位于 `w4a4_protocol.py` 的 `P_REFINEMENTS`。选择结果写入 `P-AdaptiveLS.calibration.json`，包含每层的两种误差和最终定标方法。原有六组 PPL、MME 和 MMBench 启动脚本保持原方法列表。
+
+在 Linux CUDA 服务器仓库根目录设置上文的 `MODEL_DIR`、`FLICKR_DIR` 和 `MMBENCH_TSV`。每个种子只改变 Flickr30k 校准行的采样，图片及其首条 caption 保持固定。PyTorch 种子为 0，旋转符号种子为 42。配对脚本固定开启 CircularEval，每对在同一张卡上串行评测。双卡时设 `GPU_IDS=0,1` 可并行运行种子 1 和 2。
+
+```bash
+export RUN_DATE=$(date +%F) LOG_ROOT=logs GPU_IDS=0
+# 默认从头运行种子 0、1、2。若要复用种子 0，同时设置下列两个目录。
+# export P_ZERO=output/qwen7b_mmbench
+# export ADAPTIVE_ZERO=logs/P-AdaptiveLS_2026-12-29
+
+python -m pytest -q tests/test_qwen25vl_7b_{adaptive_ls,paired_seeds}.py
+RUN_PAIRED_SMOKE=1 python -m pytest -q tests/test_qwen25vl_7b_paired_seeds.py
+bash qwen25vl_quant/run_7b_mmbench_paired.sh full
+# 保持原 RUN_DATE 和目录设置，仅复算分数
+bash qwen25vl_quant/run_7b_mmbench_paired.sh full compare
+```
+
+复用种子 0 时，两个来源目录须分别包含正式的 `circular/` 或冒烟的 `smoke/circular/`。旧种子 0 结果没有记录 sign_seed 时按原始配置 42 处理。新结果写入 `logs/<方法>_<日期>/seed_<种子>/circular/`，汇总在 `logs/P-AdaptiveLS_<日期>/paired/circular/comparison.json`。冒烟时使用 `smoke/circular/`。同日重跑请使用独立 LOG_ROOT 以保留旧预测。
+
+汇总根据原始 TSV 和逐轮回答重新计分，核验层数、选层排名、评测协议和采样指纹。每对指纹相同，三组指纹互异。正式报告给出准确率均值、样本标准差、胜场、选层 Jaccard 相似度及配对差的 95% t 区间。只有三个种子，区间依赖分布假设，只反映校准行采样的变化。
